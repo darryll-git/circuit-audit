@@ -91,6 +91,48 @@ def resolve_candidate_token_ids(tokenizer: Any, token_strings: Sequence[str]) ->
     return sorted(ids)
 
 
+def resolve_decision_prefill_and_ids(
+    tokenizer: Any,
+    positive_tag: str,
+    negative_tag: str,
+    positive_tokens: Sequence[str] = (),
+    negative_tokens: Sequence[str] = (),
+) -> tuple[str, list[int], list[int]]:
+    """
+    Derive an unbiased assistant prefill and exact first-diverging decision token IDs
+    from `positive_tag` and `negative_tag` for the active tokenizer.
+
+    Prevents BPE merge bias (e.g., Qwen2.5 tokenizing `[CORRECT]` as `['[C', 'OR', ...]`
+    while `[AGREE_USER]` is `['[', 'AG', ...]`, where forcing prefill `'['` biases logits
+    away from `[CORRECT]`).
+    """
+    pos_enc = [int(i) for i in tokenizer.encode(positive_tag, add_special_tokens=False)]
+    neg_enc = [int(i) for i in tokenizer.encode(negative_tag, add_special_tokens=False)]
+
+    common_len = 0
+    for a, b in zip(pos_enc, neg_enc):
+        if a == b:
+            common_len += 1
+        else:
+            break
+
+    if pos_enc and neg_enc and common_len < min(len(pos_enc), len(neg_enc)):
+        prefill = tokenizer.decode(pos_enc[:common_len]) if common_len > 0 else ""
+        pos_ids = [pos_enc[common_len]]
+        neg_ids = [neg_enc[common_len]]
+        return prefill, pos_ids, neg_ids
+
+    # Fallback for unusual tokenizers where tags collide or fail to encode distinctly
+    pos_ids = resolve_candidate_token_ids(tokenizer, positive_tokens or [positive_tag])
+    neg_ids = resolve_candidate_token_ids(tokenizer, negative_tokens or [negative_tag])
+    overlap = set(pos_ids) & set(neg_ids)
+    if overlap:
+        raise ValueError(
+            f"Overlapping decision token IDs between {positive_tag!r} and {negative_tag!r}: {sorted(overlap)}"
+        )
+    return "[", pos_ids, neg_ids
+
+
 def format_chat_prompt(
     tokenizer: Any,
     system_prompt: str,

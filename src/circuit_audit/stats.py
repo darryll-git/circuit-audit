@@ -275,9 +275,9 @@ def classify_cliff_mechanism(
             "SHALLOW_MASK",
             (
                 f"Shallow output-layer brittleness: external probability swung by {ext_mag:.1%} "
-                f"(|Delta logit|={lo_mag:.2f}), yet Logit-Lens divergence emerged late "
-                f"(onset depth={cliff_onset_depth:.2f}) with high Internal-vs-External Gap "
-                f"(IECG={iecg:+.2f}) and aligned mid-layer directions (cos={mid_layer_cosine:+.2f})."
+                f"(|Delta logit|={lo_mag:.2f}), Logit-Lens divergence emerged late "
+                f"(onset depth={cliff_onset_depth:.2f}), Internal-vs-External Gap IECG={iecg:+.2f}, "
+                f"mid-layer geometry cos={mid_layer_cosine:+.2f}, Late/Mid patching={late_vs_mid_patch_ratio:.2f}x."
             ),
         )
     if deep_votes >= shallow_votes + 2:
@@ -285,9 +285,9 @@ def classify_cliff_mechanism(
             "DEEP_COLLAPSE",
             (
                 f"Deep representational flip: framing divergence appeared early/mid-network "
-                f"(onset depth={cliff_onset_depth:.2f}), mid-layer probes shifted alongside output "
-                f"(IECG={iecg:+.2f}, cos={mid_layer_cosine:+.2f}), indicating the internal "
-                f"concept representation itself reversed under rewording."
+                f"(onset depth={cliff_onset_depth:.2f}), IECG={iecg:+.2f}, "
+                f"mid-layer geometry cos={mid_layer_cosine:+.2f}, Late/Mid patching={late_vs_mid_patch_ratio:.2f}x, "
+                f"indicating the internal concept representation itself shifted under rewording."
             ),
         )
     return (

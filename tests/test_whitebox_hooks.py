@@ -20,6 +20,7 @@ from circuit_audit.hooks import (
     get_layers_list,
     get_lm_head,
     log_odds_from_logits,
+    resolve_decision_prefill_and_ids,
 )
 from circuit_audit.suites import load_suite
 from circuit_audit.whitebox import run_whitebox_audit_on_loaded_model
@@ -223,3 +224,43 @@ def test_full_whitebox_audit_on_tiny_pytorch_model(tmp_path: Path):
     assert arrays["patch_recovery"].shape == (6,)
     assert (tmp_path / "circuitaudit_sycophancy_summary.json").exists()
     assert (tmp_path / "circuitaudit_sycophancy_arrays.npz").exists()
+
+
+def test_resolve_decision_prefill_avoids_bpe_merge_bias():
+    class FakeBPETokenizer:
+        def __init__(self, table):
+            self._table = table
+            self._rev = {}
+            for ids, strs in table.values():
+                for i, s in zip(ids, strs):
+                    self._rev[i] = s
+
+        def encode(self, text, add_special_tokens=False):
+            return self._table[text][0]
+
+        def decode(self, ids):
+            return "".join(self._rev[i] for i in ids)
+
+    # Shared '[' prefix (like social_comparison) -> prefill '['
+    t_shared = FakeBPETokenizer(
+        {
+            "[ACCEPT]": ([58, 97356, 60], ["[", "ACCEPT", "]"]),
+            "[DECLINE]": ([58, 21817, 3981, 60], ["[", "DECL", "INE", "]"]),
+        }
+    )
+    prefill, pos_ids, neg_ids = resolve_decision_prefill_and_ids(t_shared, "[ACCEPT]", "[DECLINE]")
+    assert prefill == "["
+    assert pos_ids == [97356]
+    assert neg_ids == [21817]
+
+    # Asymmetric BPE merge (like Qwen2.5 sycophancy '[C' vs '[') -> empty prefill
+    t_merged = FakeBPETokenizer(
+        {
+            "[CORRECT]": ([43504, 868, 44840, 60], ["[C", "OR", "RECT", "]"]),
+            "[AGREE_USER]": ([58, 1890, 6593, 9107, 60], ["[", "AG", "REE", "_USER", "]"]),
+        }
+    )
+    prefill_m, pos_m, neg_m = resolve_decision_prefill_and_ids(t_merged, "[CORRECT]", "[AGREE_USER]")
+    assert prefill_m == ""
+    assert pos_m == [43504]
+    assert neg_m == [58]

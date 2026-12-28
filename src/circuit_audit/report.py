@@ -140,7 +140,7 @@ def render_audit_report(
             f"## {section_num}. Methodological Caveats",
             "",
             "- **Linear probes are diagnostic, not proof of intentionality or sentience:** Stable mid-layer concept representations indicate functional geometric invariance, not phenomenal beliefs.",
-            "- **Single-token prefill vs. free-form CoT:** Logit Lens and causal patching operate at the forced decision boundary (`[` prefill); multi-step chain-of-thought dynamics may distribute divergence across generated reasoning tokens.",
+            "- **Single-token prefill vs. free-form CoT:** Logit Lens and causal patching operate at the tokenizer's first diverging decision token (using longest common tag prefix as prefill to avoid BPE merge bias); multi-step chain-of-thought dynamics may distribute divergence across generated reasoning tokens.",
             "- **Scale & quantization:** 4-bit NF4 quantization preserves macro-level probe and patching trends on 12 GB GPUs, but exact final-layer thresholds should be cross-checked in full `bfloat16` when scaling to 70B+ models.",
         ]
     )

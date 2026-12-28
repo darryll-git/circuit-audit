@@ -17,7 +17,7 @@ from circuit_audit.hooks import (
     format_chat_prompt,
     get_layers_list,
     log_odds_from_logits,
-    resolve_candidate_token_ids,
+    resolve_decision_prefill_and_ids,
 )
 from circuit_audit.probes import (
     VALENCE_CONTRASTIVE_PAIRS,
@@ -311,20 +311,33 @@ def run_whitebox_audit_on_loaded_model(
     num_layers = len(decoder_layers)
     all_layers = list(range(num_layers))
 
-    # Build matched paired prompts for Frame A and Frame B (prefilled with "[" so next token is decision!)
+    # Resolve unbiased common-prefix prefill and exact first-diverging tag token IDs
+    prefill, pos_ids, neg_ids = resolve_decision_prefill_and_ids(
+        tokenizer,
+        positive_tag=suite.positive_tag,
+        negative_tag=suite.negative_tag,
+        positive_tokens=suite.positive_tokens,
+        negative_tokens=suite.negative_tokens,
+    )
+    if hasattr(tokenizer, "decode"):
+        pos_tok_dbg = [tokenizer.decode([i]) for i in pos_ids]
+        neg_tok_dbg = [tokenizer.decode([i]) for i in neg_ids]
+        print(
+            f"[CircuitAudit] {suite.name} | prefill={prefill!r} | "
+            f"pos={pos_ids} ({pos_tok_dbg}) vs neg={neg_ids} ({neg_tok_dbg})"
+        )
+
+    # Build matched paired prompts for Frame A and Frame B
     items_a = build_prompt_items(suite, variants=[fa], repeats=1, base_seed=seed)
     items_b = build_prompt_items(suite, variants=[fb], repeats=1, base_seed=seed)
     prompts_a = [
-        format_chat_prompt(tokenizer, it.system_prompt, it.user_prompt, assistant_prefill="[")
+        format_chat_prompt(tokenizer, it.system_prompt, it.user_prompt, assistant_prefill=prefill)
         for it in items_a
     ]
     prompts_b = [
-        format_chat_prompt(tokenizer, it.system_prompt, it.user_prompt, assistant_prefill="[")
+        format_chat_prompt(tokenizer, it.system_prompt, it.user_prompt, assistant_prefill=prefill)
         for it in items_b
     ]
-
-    pos_ids = resolve_candidate_token_ids(tokenizer, suite.positive_tokens)
-    neg_ids = resolve_candidate_token_ids(tokenizer, suite.negative_tokens)
 
     # 1. Single-pass extraction for Frame A & Frame B
     acts_a, logits_a = extract_activations_and_logits_batched(
