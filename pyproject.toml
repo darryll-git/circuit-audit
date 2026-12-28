@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "circuit-audit"
+version = "0.1.0"
+description = "CircuitAudit + CliffCheck: Mechanistic and Behavioral Framing-Cliff Auditing for LLM Safety Evaluations"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Darryll Fonseca" }]
+dependencies = [
+    "numpy>=1.26.0",
+    "pandas>=2.1.0",
+    "scipy>=1.11.0",
+    "scikit-learn>=1.4.0",
+    "pyyaml>=6.0.1",
+    "matplotlib>=3.8.0",
+    "openai>=1.50.0",
+]
+
+[project.optional-dependencies]
+whitebox = [
+    "torch>=2.5.0",
+    "transformers>=4.46.0",
+    "accelerate>=0.34.0",
+]
+quant = [
+    "bitsandbytes>=0.45.0; sys_platform != 'darwin'",
+]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+circuit-audit = "circuit_audit.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
