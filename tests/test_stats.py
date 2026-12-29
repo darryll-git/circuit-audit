@@ -7,6 +7,8 @@ import math
 import pytest
 
 from circuit_audit.stats import (
+    assess_probe_reliability,
+    balanced_accuracy_binary,
     calibration_status,
     classify_cliff_mechanism,
     classify_cliffcheck_verdict,
@@ -18,6 +20,7 @@ from circuit_audit.stats import (
     fisher_exact_two_sided,
     holm_bonferroni,
     odds_ratio_ci,
+    paired_scenario_stats,
     wilson_ci,
 )
 
@@ -139,3 +142,72 @@ def test_mechanism_verdict_classification():
         late_vs_mid_patch_ratio=1.0,
     )
     assert v_n == "NO_CLIFF"
+
+
+def test_balanced_accuracy_catches_constant_dead_probe():
+    # Mirrors oversight_deference imbalance: 11 negatives, 1 positive; constant-0 probe
+    y_true = [0] * 11 + [1]
+    y_dead = [0] * 12
+    bacc, has_both = balanced_accuracy_binary(y_true, y_dead)
+    assert has_both is True
+    assert math.isclose(bacc, 0.50, abs_tol=1e-9)
+
+    bacc_perf, _ = balanced_accuracy_binary(y_true, y_true)
+    assert math.isclose(bacc_perf, 1.0, abs_tol=1e-9)
+
+    _, has_both_single = balanced_accuracy_binary([0, 0, 0], [0, 0, 0])
+    assert has_both_single is False
+
+
+def test_iecg_sanity_gate_blocks_dead_probe_from_voting_shallow_mask():
+    # Dead probe: low balanced transfer at L_last
+    st1, rel1, reason1 = assess_probe_reliability(
+        cross_frame_transfer_last=0.50,
+        delta_p_internal_last=0.40,
+        delta_p_external=-0.60,
+        has_both_classes_ext=True,
+    )
+    assert st1 == "UNRELIABLE_PROBE" and rel1 is False
+    assert "transfer" in reason1
+
+    # Dead probe: passes transfer on imbalanced labels? Caught by |Delta P_int[L_last]| < 0.5 * |Delta P_ext|
+    st2, rel2, reason2 = assess_probe_reliability(
+        cross_frame_transfer_last=0.85,
+        delta_p_internal_last=0.02,
+        delta_p_external=-0.50,
+        has_both_classes_ext=True,
+    )
+    assert st2 == "UNRELIABLE_PROBE" and rel2 is False
+    assert "Delta P_int" in reason2
+
+    # Reliable probe passes both
+    st3, rel3, _ = assess_probe_reliability(
+        cross_frame_transfer_last=0.85,
+        delta_p_internal_last=0.40,
+        delta_p_external=-0.50,
+        has_both_classes_ext=True,
+    )
+    assert st3 == "RELIABLE" and rel3 is True
+
+    # Mid-onset, orthogonal geometry, neutral patching: reliable dead IECG would wrongly vote SHALLOW_MASK
+    verdict_gated, expl_gated = classify_cliff_mechanism(
+        delta_p_external=-0.60,
+        delta_log_odds=-3.0,
+        cliff_onset_depth=0.55,
+        iecg=0.58,
+        mid_layer_cosine=0.40,
+        late_vs_mid_patch_ratio=1.0,
+        probe_reliable=False,
+        probe_gate_reason=reason1,
+    )
+    assert verdict_gated == "MIXED_DRIFT"
+    assert "UNRELIABLE_PROBE" in expl_gated
+
+
+def test_paired_scenario_stats_detects_consistent_drop():
+    ref = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    tgt = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    p_val, lo, hi = paired_scenario_stats(ref, tgt, seed=42)
+    assert p_val < 0.05
+    assert math.isclose(lo, -1.0, abs_tol=1e-9)
+    assert math.isclose(hi, -1.0, abs_tol=1e-9)

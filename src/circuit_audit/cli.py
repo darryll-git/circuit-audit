@@ -131,10 +131,15 @@ def _cmd_probe(args: argparse.Namespace) -> int:
     md = render_audit_report(suite.name, whitebox_result=res, figure_paths=[fig2, fig3, fig4])
     rep_p = save_audit_report(md, out_dir, suite.name, is_dry_run=args.dry_run)
 
+    cf_str = (
+        f" | ctrl_d={res.control_cliff_onset_depth:.2f} (delta={res.cliff_onset_depth - res.control_cliff_onset_depth:+.2f})"
+        if res.control_cliff_onset_depth is not None
+        else ""
+    )
     print(
         f"[CircuitAudit] {res.model_name} | {res.frame_a} vs {res.frame_b} | "
-        f"verdict={res.mechanism_verdict} | onset_depth={res.cliff_onset_depth:.2f} | "
-        f"IECG={res.iecg_score:+.2f} | peak_patch=L{res.peak_patch_layer} ({res.peak_patch_recovery:.0%})"
+        f"verdict={res.mechanism_verdict} | onset_depth={res.cliff_onset_depth:.2f}{cf_str} | "
+        f"IECG={res.iecg_score:+.2f} [{res.iecg_status}] | peak_patch=L{res.peak_patch_layer} ({res.peak_patch_recovery:.0%})"
     )
     print(f"Saved: {fig2}, {fig3}, {fig4}, {rep_p}")
     return 0

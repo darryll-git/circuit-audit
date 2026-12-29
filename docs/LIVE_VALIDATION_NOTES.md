@@ -54,7 +54,7 @@ Summary of environment blockers, bugs caught during live Phase 1 (Ollama `CliffC
 
 ## 4. Open Items & Caveats for Full Empirical Runs
 
-- **4-bit NF4 path still untested live:** `bitsandbytes 0.51.0` logs `No prebuilt binary for CUDA 12.9, loading CUDA 12.8 instead. Set BNB_CUDA_VERSION to override.` Test `--load-in-4bit` on `Qwen/Qwen2.5-7B-Instruct` (~15 GB) before running full 7B/8B white-box audits.
+- **4-bit NF4 path verified live (2026-12-28):** Added `"use_kernels": False` in `src/circuit_audit/whitebox.py` to avoid Windows `liger-kernels`/`triton` crash; all 4 `Qwen/Qwen2.5-7B-Instruct` 4-bit audits ran cleanly (64–97s/suite). See [EXPERIMENT_LOG.md](EXPERIMENT_LOG.md) for the full Iteration 4 changelog, powered Phase 1 (`--repeats 5`), 1.5B v2, and 4-bit 7B results.
 - **Gated HF models:** `meta-llama/Llama-3.1-8B-Instruct` requires `HF_TOKEN` and license acceptance on Hugging Face.
 - **Early probe peak on `sycophancy`:** `peak_probe_layer` landed at `L4` (`95.0%` GroupKFold LR / `75.0%` Mass-Mean); inspect `SUITE_CONCEPT_PAIRS` for lexical shortcuts when interpreting probe metrics in write-ups.
 - **Cross-family prefill check:** `resolve_decision_prefill_and_ids` handles any tokenizer dynamically — review the startup `[CircuitAudit] ... | prefill=... | pos=... vs neg=...` line when adding Llama/Gemma models. (With `prefill=''` on `sycophancy`, standalone `'['` can carry minor continuation mass if a model splits `[CORRECT]` as `'[' + 'COR'`; verify per model family.)

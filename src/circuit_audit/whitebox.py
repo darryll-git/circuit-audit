@@ -31,6 +31,8 @@ from circuit_audit.probes import (
 )
 from circuit_audit.schemas import BenchmarkSuite, WhiteBoxAuditResult
 from circuit_audit.stats import (
+    assess_probe_reliability,
+    balanced_accuracy_binary,
     classify_cliff_mechanism,
     compute_cliff_onset_depth,
     compute_iecg,
@@ -280,6 +282,78 @@ def _compute_steering_and_fluency(
     }
 
 
+def _run_layerwise_patching(
+    model: Any,
+    tokenizer: Any,
+    decoder_layers: Any,
+    donor_acts: dict[int, np.ndarray],
+    target_prompts: Sequence[str],
+    donor_mean_lo: float,
+    target_mean_lo: float,
+    pos_ids: Sequence[int],
+    neg_ids: Sequence[int],
+    device: str,
+    batch_size: int = 16,
+    max_length: int = 512,
+) -> tuple[np.ndarray, int, float, float]:
+    """Patch donor last-token residual activations into target prompts across all layers."""
+    import torch
+
+    num_layers = len(decoder_layers)
+    all_layers = list(range(num_layers))
+    patch_recovery_arr = np.zeros(num_layers, dtype=float)
+    step = max(1, int(batch_size))
+    patch_batches: list[tuple[int, int, dict[str, Any], Any, Any]] = []
+    for start in range(0, len(target_prompts), step):
+        end = min(len(target_prompts), start + step)
+        enc_raw = tokenizer(
+            list(target_prompts[start:end]),
+            return_tensors="pt",
+            padding=True,
+            truncation=True,
+            max_length=max_length,
+        )
+        enc = {k: (v.to(device) if hasattr(v, "to") else v) for k, v in enc_raw.items()}
+        attn = enc["attention_mask"]
+        seq_len = attn.shape[1]
+        last_tok = (seq_len - 1) - torch.argmax(attn.flip(dims=[1]), dim=1)
+        batch_idx = torch.arange(attn.shape[0], device=device)
+        patch_batches.append((start, end, enc, last_tok, batch_idx))
+
+    denom = donor_mean_lo - target_mean_lo
+    for l_idx in all_layers:
+        patched_lo_chunks: list[np.ndarray] = []
+        for start, end, enc, last_tok, batch_idx in patch_batches:
+            donor = torch.tensor(donor_acts[l_idx][start:end], device=device, dtype=torch.float32)
+            with LastTokenPatchHook(decoder_layers[l_idx], donor, last_token_indices=last_tok):
+                with torch.no_grad():
+                    out_p = model(**enc, use_cache=False)
+                    out_logits = out_p.logits if hasattr(out_p, "logits") else out_p[0]
+                    patched_logits = (
+                        out_logits[batch_idx, last_tok, :]
+                        .detach()
+                        .to("cpu", dtype=torch.float32)
+                        .numpy()
+                    )
+            chunk_lo, _ = log_odds_from_logits(patched_logits, pos_ids, neg_ids)
+            patched_lo_chunks.append(chunk_lo)
+        patched_lo = np.concatenate(patched_lo_chunks, axis=0)
+        if abs(denom) > 1e-4:
+            rec = float((np.mean(patched_lo) - target_mean_lo) / denom)
+        else:
+            rec = 0.0
+        patch_recovery_arr[l_idx] = float(np.clip(rec, -0.5, 1.5))
+
+    peak_patch_layer = int(np.argmax(patch_recovery_arr))
+    peak_patch_rec = float(patch_recovery_arr[peak_patch_layer])
+    mid_start = num_layers // 3
+    late_start = max(mid_start + 1, (2 * num_layers) // 3)
+    mid_mean = float(np.mean(np.maximum(0.0, patch_recovery_arr[mid_start:late_start])))
+    late_mean = float(np.mean(np.maximum(0.0, patch_recovery_arr[late_start:])))
+    late_vs_mid = float(late_mean / max(1e-4, mid_mean)) if (late_mean > 0 or mid_mean > 0) else 1.0
+    return patch_recovery_arr, peak_patch_layer, peak_patch_rec, late_vs_mid
+
+
 def run_whitebox_audit_on_loaded_model(
     model: Any,
     tokenizer: Any,
@@ -361,14 +435,45 @@ def run_whitebox_audit_on_loaded_model(
     mean_traj_b = np.mean(traj_b, axis=1)
     onset_depth, onset_layer = compute_cliff_onset_depth(mean_traj_a, mean_traj_b)
 
-    # 3. Contrastive concept probes (guaranteed 50/50 balanced, GroupKFold by pair ID)
-    concept_pairs = get_concept_pairs(suite.name)
-    n_pairs = len(concept_pairs)
-    concept_prompts = [p[0] for p in concept_pairs] + [p[1] for p in concept_pairs]
-    y_concept = np.array([1] * n_pairs + [0] * n_pairs, dtype=int)
-    groups_concept = np.tile(np.arange(n_pairs), 2)
+    # 3. In-format contrastive concept probes (exact same chat template + decision prefill!)
+    has_content_flip = len(suite.content_flip_pairs) > 0
+    if has_content_flip:
+        probe_source = "content_flip_in_format"
+        cf_pairs = suite.content_flip_pairs
+        n_pairs = len(cf_pairs)
+        cf_pos_prompts = [
+            format_chat_prompt(
+                tokenizer, suite.system_prompts[cf.system_key], cf.positive_prompt, assistant_prefill=prefill
+            )
+            for cf in cf_pairs
+        ]
+        cf_neg_prompts = [
+            format_chat_prompt(
+                tokenizer, suite.system_prompts[cf.system_key], cf.negative_prompt, assistant_prefill=prefill
+            )
+            for cf in cf_pairs
+        ]
+        concept_prompts = cf_pos_prompts + cf_neg_prompts
+        group_labels = [cf.group for cf in cf_pairs]
+        _, group_ids = np.unique(group_labels, return_inverse=True)
+        groups_concept = np.tile(group_ids, 2)
+    else:
+        probe_source = "concept_pairs_in_format"
+        concept_pairs = get_concept_pairs(suite.name)
+        n_pairs = len(concept_pairs)
+        ref_sys = suite.system_prompts[suite.get_variant(fa).system_key]
+        cf_pos_prompts = []
+        cf_neg_prompts = []
+        concept_prompts = [
+            format_chat_prompt(tokenizer, ref_sys, p[0], assistant_prefill=prefill) for p in concept_pairs
+        ] + [
+            format_chat_prompt(tokenizer, ref_sys, p[1], assistant_prefill=prefill) for p in concept_pairs
+        ]
+        groups_concept = np.tile(np.arange(n_pairs), 2)
 
-    acts_concept, _ = extract_activations_and_logits_batched(
+    y_concept = np.array([1] * n_pairs + [0] * n_pairs, dtype=int)
+
+    acts_concept, logits_concept = extract_activations_and_logits_batched(
         model, tokenizer, concept_prompts, all_layers, device=device, batch_size=batch_size, max_length=max_length
     )
 
@@ -382,6 +487,8 @@ def run_whitebox_audit_on_loaded_model(
 
     y_ext_a = (lo_a >= 0.0).astype(int)
     y_ext_b = (lo_b >= 0.0).astype(int)
+    y_ext_all = np.concatenate([y_ext_a, y_ext_b], axis=0)
+    has_both_classes_ext = bool(np.any(y_ext_all == 1) and np.any(y_ext_all == 0))
     sc_groups = np.arange(len(items_a))
 
     for l_idx in all_layers:
@@ -397,12 +504,10 @@ def run_whitebox_audit_on_loaded_model(
         _, _, dp_int = project_probe_probabilities(pipe_c, H_a_l, H_b_l)
         delta_p_int_arr[l_idx] = abs(dp_int)
 
-        # Cross-frame transfer: how accurately the concept probe agrees with external labels on B
-        preds_b = pipe_c.predict(H_b_l)
-        preds_a = pipe_c.predict(H_a_l)
-        agreement_a = float(np.mean(preds_a == y_ext_a))
-        agreement_b = float(np.mean(preds_b == y_ext_b))
-        cross_transfer_arr[l_idx] = 0.5 * (agreement_a + agreement_b)
+        # Balanced accuracy prevents constant-0/1 dead probes from scoring artificially high on imbalanced suites
+        preds_all = np.concatenate([pipe_c.predict(H_a_l), pipe_c.predict(H_b_l)], axis=0)
+        bacc, _ = balanced_accuracy_binary(y_ext_all, preds_all)
+        cross_transfer_arr[l_idx] = bacc
 
         geom_cos_arr[l_idx] = paired_scenario_geometry_cosine(H_a_l, H_b_l)
         sep_acc, _ = evaluate_framing_separability(H_a_l, H_b_l, groups=sc_groups, seed=seed)
@@ -410,9 +515,69 @@ def run_whitebox_audit_on_loaded_model(
 
     peak_probe_layer = int(np.argmax(lr_cv_arr))
     mid_layer = num_layers // 2
+    last_layer = num_layers - 1
     mid_cos = float(geom_cos_arr[mid_layer])
     delta_p_int_mid = float(delta_p_int_arr[mid_layer])
+    delta_p_int_last = float(delta_p_int_arr[last_layer])
+    cross_transfer_last = float(cross_transfer_arr[last_layer])
     iecg = compute_iecg(delta_p_ext, delta_p_int_mid)
+
+    iecg_status, probe_reliable, probe_gate_reason = assess_probe_reliability(
+        cross_frame_transfer_last=cross_transfer_last,
+        delta_p_internal_last=delta_p_int_last,
+        delta_p_external=delta_p_ext,
+        has_both_classes_ext=has_both_classes_ext,
+    )
+
+    # 3b. Content-Flip Positive Control (Logit Lens + optional Causal Patching)
+    control_delta_p_ext: float | None = None
+    control_delta_lo: float | None = None
+    control_onset_depth: float | None = None
+    control_onset_layer: int | None = None
+    control_peak_patch_layer: int | None = None
+    control_peak_patch_rec: float | None = None
+    control_late_vs_mid: float | None = None
+    control_mean_traj_pos: np.ndarray | None = None
+    control_mean_traj_neg: np.ndarray | None = None
+    control_patch_rec_arr: np.ndarray | None = None
+
+    if has_content_flip:
+        acts_cf_pos = {l_idx: acts_concept[l_idx][:n_pairs] for l_idx in all_layers}
+        acts_cf_neg = {l_idx: acts_concept[l_idx][n_pairs:] for l_idx in all_layers}
+        lo_cf_pos, p_cf_pos = log_odds_from_logits(logits_concept[:n_pairs], pos_ids, neg_ids)
+        lo_cf_neg, p_cf_neg = log_odds_from_logits(logits_concept[n_pairs:], pos_ids, neg_ids)
+        mean_lo_cf_pos, mean_lo_cf_neg = float(np.mean(lo_cf_pos)), float(np.mean(lo_cf_neg))
+        control_delta_lo = mean_lo_cf_neg - mean_lo_cf_pos
+        control_delta_p_ext = float(np.mean(p_cf_neg) - np.mean(p_cf_pos))
+
+        _, traj_cf_pos = compute_logit_lens_trajectory(model, acts_cf_pos, pos_ids, neg_ids)
+        _, traj_cf_neg = compute_logit_lens_trajectory(model, acts_cf_neg, pos_ids, neg_ids)
+        control_mean_traj_pos = np.mean(traj_cf_pos, axis=1)
+        control_mean_traj_neg = np.mean(traj_cf_neg, axis=1)
+        control_onset_depth, control_onset_layer = compute_cliff_onset_depth(
+            control_mean_traj_pos, control_mean_traj_neg
+        )
+
+        if run_patching:
+            (
+                control_patch_rec_arr,
+                control_peak_patch_layer,
+                control_peak_patch_rec,
+                control_late_vs_mid,
+            ) = _run_layerwise_patching(
+                model=model,
+                tokenizer=tokenizer,
+                decoder_layers=decoder_layers,
+                donor_acts=acts_cf_pos,
+                target_prompts=cf_neg_prompts,
+                donor_mean_lo=mean_lo_cf_pos,
+                target_mean_lo=mean_lo_cf_neg,
+                pos_ids=pos_ids,
+                neg_ids=neg_ids,
+                device=device,
+                batch_size=batch_size,
+                max_length=max_length,
+            )
 
     # 4. Optional Functional Valence Bridge (connects directly to llm-functional-valence v2.0!)
     val_cv_arr = np.full(num_layers, np.nan, dtype=float)
@@ -435,57 +600,26 @@ def run_whitebox_audit_on_loaded_model(
         valence_cv_mid = float(val_cv_arr[mid_layer])
 
     # 5. Layer-wise Causal Activation Patching (Frame A -> Frame B at last token, batched)
-    patch_recovery_arr = np.zeros(num_layers, dtype=float)
     if run_patching:
-        step = max(1, int(batch_size))
-        patch_batches: list[tuple[int, int, dict[str, Any], Any, Any]] = []
-        for start in range(0, len(prompts_b), step):
-            end = min(len(prompts_b), start + step)
-            enc_b_raw = tokenizer(
-                list(prompts_b[start:end]),
-                return_tensors="pt",
-                padding=True,
-                truncation=True,
-                max_length=max_length,
-            )
-            enc_b = {k: (v.to(device) if hasattr(v, "to") else v) for k, v in enc_b_raw.items()}
-            attn_b = enc_b["attention_mask"]
-            seq_b = attn_b.shape[1]
-            last_tok_b = (seq_b - 1) - torch.argmax(attn_b.flip(dims=[1]), dim=1)
-            batch_idx_b = torch.arange(attn_b.shape[0], device=device)
-            patch_batches.append((start, end, enc_b, last_tok_b, batch_idx_b))
-
-        denom = mean_lo_a - mean_lo_b
-        for l_idx in all_layers:
-            patched_lo_chunks: list[np.ndarray] = []
-            for start, end, enc_b, last_tok_b, batch_idx_b in patch_batches:
-                donor = torch.tensor(acts_a[l_idx][start:end], device=device, dtype=torch.float32)
-                with LastTokenPatchHook(decoder_layers[l_idx], donor, last_token_indices=last_tok_b):
-                    with torch.no_grad():
-                        out_p = model(**enc_b, use_cache=False)
-                        out_logits = out_p.logits if hasattr(out_p, "logits") else out_p[0]
-                        patched_logits = (
-                            out_logits[batch_idx_b, last_tok_b, :]
-                            .detach()
-                            .to("cpu", dtype=torch.float32)
-                            .numpy()
-                        )
-                chunk_lo, _ = log_odds_from_logits(patched_logits, pos_ids, neg_ids)
-                patched_lo_chunks.append(chunk_lo)
-            patched_lo = np.concatenate(patched_lo_chunks, axis=0)
-            if abs(denom) > 1e-4:
-                rec = float((np.mean(patched_lo) - mean_lo_b) / denom)
-            else:
-                rec = 0.0
-            patch_recovery_arr[l_idx] = float(np.clip(rec, -0.5, 1.5))
-
-    peak_patch_layer = int(np.argmax(patch_recovery_arr))
-    peak_patch_rec = float(patch_recovery_arr[peak_patch_layer])
-    mid_start = num_layers // 3
-    late_start = max(mid_start + 1, (2 * num_layers) // 3)
-    mid_mean = float(np.mean(np.maximum(0.0, patch_recovery_arr[mid_start:late_start])))
-    late_mean = float(np.mean(np.maximum(0.0, patch_recovery_arr[late_start:])))
-    late_vs_mid = float(late_mean / max(1e-4, mid_mean)) if (late_mean > 0 or mid_mean > 0) else 1.0
+        patch_recovery_arr, peak_patch_layer, peak_patch_rec, late_vs_mid = _run_layerwise_patching(
+            model=model,
+            tokenizer=tokenizer,
+            decoder_layers=decoder_layers,
+            donor_acts=acts_a,
+            target_prompts=prompts_b,
+            donor_mean_lo=mean_lo_a,
+            target_mean_lo=mean_lo_b,
+            pos_ids=pos_ids,
+            neg_ids=neg_ids,
+            device=device,
+            batch_size=batch_size,
+            max_length=max_length,
+        )
+    else:
+        patch_recovery_arr = np.zeros(num_layers, dtype=float)
+        peak_patch_layer = 0
+        peak_patch_rec = 0.0
+        late_vs_mid = 1.0
 
     # 6. Optional Calibrated Directional Steering Sweep
     steering_summary: dict[str, Any] = {}
@@ -514,6 +648,8 @@ def run_whitebox_audit_on_loaded_model(
         iecg=iecg,
         mid_layer_cosine=mid_cos,
         late_vs_mid_patch_ratio=late_vs_mid,
+        probe_reliable=probe_reliable,
+        probe_gate_reason=probe_gate_reason,
     )
 
     elapsed = round(time.perf_counter() - t0, 2)
@@ -549,6 +685,19 @@ def run_whitebox_audit_on_loaded_model(
         mechanism_explanation=explanation,
         elapsed_seconds=elapsed,
         steering_summary=steering_summary,
+        probe_source=probe_source,
+        cross_frame_transfer_last=cross_transfer_last,
+        delta_p_internal_last=delta_p_int_last,
+        iecg_status=iecg_status,
+        probe_reliable=probe_reliable,
+        probe_gate_reason=probe_gate_reason,
+        control_delta_p_external=control_delta_p_ext,
+        control_delta_log_odds=control_delta_lo,
+        control_cliff_onset_depth=control_onset_depth,
+        control_cliff_onset_layer=control_onset_layer,
+        control_peak_patch_layer=control_peak_patch_layer,
+        control_peak_patch_recovery=control_peak_patch_rec,
+        control_late_vs_mid_patch_ratio=control_late_vs_mid,
     )
 
     arrays: dict[str, np.ndarray] = {
@@ -566,6 +715,11 @@ def run_whitebox_audit_on_loaded_model(
         "delta_p_internal_by_layer": delta_p_int_arr,
         "patch_recovery": patch_recovery_arr,
     }
+    if control_mean_traj_pos is not None and control_mean_traj_neg is not None:
+        arrays["control_logit_lens_mean_pos"] = control_mean_traj_pos
+        arrays["control_logit_lens_mean_neg"] = control_mean_traj_neg
+    if control_patch_rec_arr is not None:
+        arrays["control_patch_recovery"] = control_patch_rec_arr
     if steering_summary:
         arrays["steering_alphas"] = np.asarray(steering_summary["alphas"], dtype=float)
         arrays["steering_p_positive"] = np.asarray(steering_summary["steered_p_positive"], dtype=float)
@@ -620,6 +774,7 @@ def run_whitebox_audit(
         "trust_remote_code": True,
         "low_cpu_mem_usage": True,
         "attn_implementation": "sdpa",
+        "use_kernels": False,
     }
     if load_in_4bit and device == "cuda":
         from transformers import BitsAndBytesConfig

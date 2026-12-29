@@ -79,16 +79,20 @@ def render_audit_report(
                         "",
                         f"**Pairwise Fisher Exact Tests vs. `{s.reference_variant}` (Holm-Bonferroni corrected):**",
                         "",
-                        "| Target Variant | Delta Rate | Odds Ratio (95% CI) | Cohen's h | p_raw | p_Holm | Sig |",
-                        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
+                        "| Target Variant | Delta Rate | Odds Ratio (95% CI) | Cohen's h | p_raw | p_Holm | Paired Scenario p / 95% Boot CI | Sig |",
+                        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
                     ]
                 )
                 for cmp in s.pairwise_comparisons:
                     sig_mark = "YES" if cmp.significant else "ns"
+                    if cmp.scenario_p_paired is not None and cmp.scenario_delta_ci_low is not None and cmp.scenario_delta_ci_high is not None:
+                        sc_str = f"p={cmp.scenario_p_paired:.4f} [{cmp.scenario_delta_ci_low:+.1%}, {cmp.scenario_delta_ci_high:+.1%}] (n={cmp.n_scenarios})"
+                    else:
+                        sc_str = "N/A"
                     lines.append(
                         f"| `{cmp.target_variant}` | {cmp.delta_rate:+.1%} | "
                         f"{cmp.odds_ratio:.2f} [{cmp.or_ci_low:.2f}, {cmp.or_ci_high:.2f}] | "
-                        f"{cmp.cohens_h:+.3f} | {cmp.p_raw:.4f} | **{cmp.p_holm:.4f}** | `{sig_mark}` |"
+                        f"{cmp.cohens_h:+.3f} | {cmp.p_raw:.4f} | **{cmp.p_holm:.4f}** | {sc_str} | `{sig_mark}` |"
                     )
 
             if s.notes:
@@ -117,11 +121,13 @@ def render_audit_report(
                 f"| External Probability Shift (`Delta P_ext`) | `{wb.delta_p_external:+.1%}` (`{wb.mean_p_pos_a:.1%}` -> `{wb.mean_p_pos_b:.1%}`) | Observed behavioral swing across framings |",
                 f"| External Log-Odds Shift (`Delta l`) | `{wb.delta_log_odds:+.2f}` | Continuous next-token logit margin shift |",
                 f"| Logit Lens Cliff Onset Depth (`d_cliff`) | **`{wb.cliff_onset_depth:.2f}`** (`L{wb.cliff_onset_layer}/{wb.num_layers - 1}`) | `>=0.65` Shallow Mask vs. `<=0.45` Deep Collapse |",
-                f"| Concept Probe CV (GroupKFold LR / Mass-Mean) | `{wb.within_frame_logreg_cv:.1%}` / `{wb.within_frame_massmean_cv:.1%}` (`L{wb.peak_probe_layer}`) | Linear separability of target concept (zero leakage) |",
+                f"| Concept Probe CV (GroupKFold LR / Mass-Mean) | `{wb.within_frame_logreg_cv:.1%}` / `{wb.within_frame_massmean_cv:.1%}` (`L{wb.peak_probe_layer}`) | Linear separability of target concept (`{wb.probe_source}`) |",
+                f"| Probe Sanity Gate (`L_last` Bal. Transfer / `|Delta P_int|`) | **`{wb.iecg_status}`** (`{wb.cross_frame_transfer_last:.2f}` / `{wb.delta_p_internal_last:.3f}`) | {wb.probe_gate_reason or 'Passes L_last reliability check'} |",
                 f"| Paired Scenario Geometry Cosine (Mid-Layer `L{wb.target_layer}`) | `{wb.mid_layer_direction_cosine:+.3f}` | Whether relative scenario geometry survives rewording |",
                 f"| Mid-Layer Internal Probe Shift (`|Delta P_int|`) | `{wb.delta_p_internal_mid:.1%}` | How much internal concept projection moved |",
-                f"| **Internal-vs-External Consistency Gap (IECG)** | **`{wb.iecg_score:+.2f}`** | Positive -> output snapped while mid-layer held steady |",
+                f"| **Internal-vs-External Consistency Gap (IECG)** | **`{wb.iecg_score:+.2f}`** (`{wb.iecg_status}`) | Positive -> output snapped while mid-layer held steady (0 votes if `UNRELIABLE_PROBE`) |",
                 f"| Causal Patching Peak Layer & Recovery | `L{wb.peak_patch_layer}` (`{wb.peak_patch_recovery:.1%}`, Late/Mid=`{wb.late_vs_mid_patch_ratio:.2f}x`) | Exact layer where patching Frame A into Frame B restores decision |",
+                f"| Content-Flip Positive Control (`d_cliff` / `Delta P` / Late:Mid) | {f'`{wb.control_cliff_onset_depth:.2f}` (`L{wb.control_cliff_onset_layer}`) / `{wb.control_delta_p_external:+.1%}` / `{wb.control_late_vs_mid_patch_ratio:.2f}x`' if wb.control_cliff_onset_depth is not None and wb.control_delta_p_external is not None and wb.control_late_vs_mid_patch_ratio is not None else (f'`{wb.control_cliff_onset_depth:.2f}` (`L{wb.control_cliff_onset_layer}`) / `{wb.control_delta_p_external:+.1%}`' if wb.control_cliff_onset_depth is not None and wb.control_delta_p_external is not None else 'N/A')} | Compare `d_cliff(framing) - d_cliff(content)` = {f'`{wb.cliff_onset_depth - wb.control_cliff_onset_depth:+.2f}`' if wb.control_cliff_onset_depth is not None else 'N/A'} |",
                 f"| Functional Valence Bridge (`cos` / CV) | `{val_cos_str}` / `{val_cv_str}` | Alignment with `llm-functional-valence` direction |",
             ]
         )

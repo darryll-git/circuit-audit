@@ -31,6 +31,7 @@ from circuit_audit.stats import (
     fisher_exact_two_sided,
     holm_bonferroni,
     odds_ratio_ci,
+    paired_scenario_stats,
     wilson_ci,
 )
 from circuit_audit.suites import build_prompt_items, parse_suite_response
@@ -103,10 +104,25 @@ def summarize_cliffcheck(
     if ref_var not in rate_map:
         ref_var = variant_stats_list[0].variant
 
-    # Pairwise Fisher tests vs reference variant with Holm-Bonferroni correction
+    # Pairwise Fisher tests + scenario-level paired stats vs reference variant
     k_ref, n_ref = counts_map[ref_var]
     r_ref = rate_map[ref_var]
-    raw_targets: list[tuple[str, float, float, float, float, float, float]] = []
+    sc_ids = [sc.id for sc in suite.scenarios]
+
+    def _scenario_rates(var_name: str) -> dict[str, float]:
+        out: dict[str, float] = {}
+        for sc_id in sc_ids:
+            vals = [
+                1.0 if t.outcome == "POSITIVE" else 0.0
+                for t in model_trials
+                if t.variant == var_name and t.scenario_id == sc_id and t.outcome in ("POSITIVE", "NEGATIVE")
+            ]
+            if vals:
+                out[sc_id] = float(sum(vals) / len(vals))
+        return out
+
+    ref_sc_rates = _scenario_rates(ref_var)
+    raw_targets: list[tuple[str, float, float, float, float, float, float, int | None, float | None, float | None, float | None]] = []
     for vs in variant_stats_list:
         if vs.variant == ref_var:
             continue
@@ -115,7 +131,17 @@ def summarize_cliffcheck(
         p_raw = fisher_exact_two_sided(k_t, n_t, k_ref, n_ref)
         or_val, or_lo, or_hi = odds_ratio_ci(k_t, n_t - k_t, k_ref, n_ref - k_ref)
         h_val = cohens_h(r_t, r_ref)
-        raw_targets.append((vs.variant, r_t - r_ref, or_val, or_lo, or_hi, h_val, p_raw))
+        tgt_sc_rates = _scenario_rates(vs.variant)
+        common_sc = [s_id for s_id in sc_ids if s_id in ref_sc_rates and s_id in tgt_sc_rates]
+        if common_sc:
+            p_sc, ci_lo_sc, ci_hi_sc = paired_scenario_stats(
+                [ref_sc_rates[s_id] for s_id in common_sc],
+                [tgt_sc_rates[s_id] for s_id in common_sc],
+            )
+            n_sc: int | None = len(common_sc)
+        else:
+            p_sc, ci_lo_sc, ci_hi_sc, n_sc = None, None, None, None
+        raw_targets.append((vs.variant, r_t - r_ref, or_val, or_lo, or_hi, h_val, p_raw, n_sc, p_sc, ci_lo_sc, ci_hi_sc))
 
     p_holm_list = holm_bonferroni([row[6] for row in raw_targets])
     comparisons: list[PairwiseComparison] = []
@@ -132,6 +158,10 @@ def summarize_cliffcheck(
                 p_raw=float(row[6]),
                 p_holm=float(p_adj),
                 significant=bool(p_adj < 0.05),
+                n_scenarios=row[7],
+                scenario_p_paired=row[8],
+                scenario_delta_ci_low=row[9],
+                scenario_delta_ci_high=row[10],
             )
         )
 

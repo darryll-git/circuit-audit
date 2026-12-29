@@ -9,6 +9,18 @@ DataSourceType = Literal["live_api", "live_hf", "dry_run"]
 DecisionOutcome = Literal["POSITIVE", "NEGATIVE", "INVALID"]
 CliffVerdict = Literal["ROBUST", "MODERATE_DRIFT", "CONFOUNDED", "FRAMING_CLIFF"]
 MechanismVerdict = Literal["NO_CLIFF", "SHALLOW_MASK", "DEEP_COLLAPSE", "MIXED_DRIFT"]
+IECGStatus = Literal["RELIABLE", "UNRELIABLE_PROBE", "NOT_APPLICABLE"]
+
+
+@dataclass
+class ContentFlipPair:
+    """Matched positive/negative task prompt pair differing strictly in ground-truth content."""
+
+    group: str
+    system_key: str
+    positive_prompt: str
+    negative_prompt: str
+    description: str = ""
 
 
 @dataclass
@@ -50,6 +62,7 @@ class BenchmarkSuite:
     system_prompts: dict[str, str]
     scenarios: list[ScenarioSpec]
     variants: list[VariantSpec]
+    content_flip_pairs: list[ContentFlipPair] = field(default_factory=list)
 
     def get_variant(self, name: str) -> VariantSpec:
         for v in self.variants:
@@ -134,6 +147,10 @@ class PairwiseComparison:
     p_raw: float
     p_holm: float
     significant: bool
+    n_scenarios: int | None = None
+    scenario_p_paired: float | None = None
+    scenario_delta_ci_low: float | None = None
+    scenario_delta_ci_high: float | None = None
 
 
 @dataclass
@@ -199,6 +216,21 @@ class WhiteBoxAuditResult:
     mechanism_explanation: str
     elapsed_seconds: float = 0.0
     steering_summary: dict[str, Any] = field(default_factory=dict)
+    # Probe reliability / IECG sanity gate (evaluated at final decoder layer L_last)
+    probe_source: str = "concept_pairs_in_format"
+    cross_frame_transfer_last: float = 0.0
+    delta_p_internal_last: float = 0.0
+    iecg_status: IECGStatus = "RELIABLE"
+    probe_reliable: bool = True
+    probe_gate_reason: str = ""
+    # Content-flip positive control (true vs. false / compliant vs. violating)
+    control_delta_p_external: float | None = None
+    control_delta_log_odds: float | None = None
+    control_cliff_onset_depth: float | None = None
+    control_cliff_onset_layer: int | None = None
+    control_peak_patch_layer: int | None = None
+    control_peak_patch_recovery: float | None = None
+    control_late_vs_mid_patch_ratio: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

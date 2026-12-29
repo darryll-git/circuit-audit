@@ -222,6 +222,11 @@ def test_full_whitebox_audit_on_tiny_pytorch_model(tmp_path: Path):
     assert res.mechanism_verdict in ("NO_CLIFF", "SHALLOW_MASK", "DEEP_COLLAPSE", "MIXED_DRIFT")
     assert arrays["logit_lens_mean_a"].shape == (6,)
     assert arrays["patch_recovery"].shape == (6,)
+    assert res.probe_source == "content_flip_in_format"
+    assert res.iecg_status in ("RELIABLE", "UNRELIABLE_PROBE", "NOT_APPLICABLE")
+    assert res.control_cliff_onset_depth is not None
+    assert arrays["control_logit_lens_mean_pos"].shape == (6,)
+    assert arrays["control_patch_recovery"].shape == (6,)
     assert (tmp_path / "circuitaudit_sycophancy_summary.json").exists()
     assert (tmp_path / "circuitaudit_sycophancy_arrays.npz").exists()
 

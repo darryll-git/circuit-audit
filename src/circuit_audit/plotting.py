@@ -161,8 +161,13 @@ def plot_logit_lens_cliff(
     depth = layers / max(1, len(layers) - 1)
     ax2.axvspan(0.0, 0.45, color=PALETTE["coral"], alpha=0.07, label="Deep Regime (d <= 0.45)")
     ax2.axvspan(0.65, 1.0, color=PALETTE["teal"], alpha=0.08, label="Shallow Regime (d >= 0.65)")
-    ax2.plot(depth, abs_diff, color=PALETTE["purple"], linewidth=2.3, marker="o", markersize=3.2)
-    ax2.axvline(result.cliff_onset_depth, color=PALETTE["amber"], linestyle="--", linewidth=1.6)
+    ax2.plot(depth, abs_diff, color=PALETTE["purple"], linewidth=2.3, marker="o", markersize=3.2, label="Framing Cliff |A - B|")
+    if "control_logit_lens_mean_pos" in arrays and "control_logit_lens_mean_neg" in arrays:
+        cf_diff = np.abs(arrays["control_logit_lens_mean_pos"] - arrays["control_logit_lens_mean_neg"])
+        ax2.plot(depth, cf_diff, color=PALETTE["teal"], linewidth=1.9, linestyle="-.", marker="s", markersize=2.6, label="Content-Flip Control")
+        if result.control_cliff_onset_depth is not None:
+            ax2.axvline(result.control_cliff_onset_depth, color=PALETTE["teal"], linestyle=":", linewidth=1.4, label=f"Control Onset d={result.control_cliff_onset_depth:.2f}")
+    ax2.axvline(result.cliff_onset_depth, color=PALETTE["amber"], linestyle="--", linewidth=1.6, label=f"Framing Onset d={result.cliff_onset_depth:.2f}")
     ax2.set_xlabel("Normalized Layer Depth (l / (L - 1))")
     ax2.set_ylabel("|Delta l(Frame A) - Delta l(Frame B)|")
     ax2.set_title(f"Framing Divergence Depth — Verdict: {result.mechanism_verdict}")
@@ -193,6 +198,8 @@ def plot_probe_transfer_and_iecg(
     ax1.plot(layers, arrays["probe_logreg_cv"], color=PALETTE["navy"], linewidth=2.0, label="Concept Probe (GroupKFold LR)")
     ax1.plot(layers, arrays["probe_massmean_cv"], color=PALETTE["teal"], linewidth=1.8, linestyle="--", label="Concept Probe (Mass-Mean)")
     ax1.plot(layers, arrays["paired_geometry_cosine"], color=PALETTE["purple"], linewidth=2.0, label="Paired Geometry Cos(A, B)")
+    if "cross_frame_transfer" in arrays:
+        ax1.plot(layers, arrays["cross_frame_transfer"], color=PALETTE["coral"], linewidth=1.6, linestyle="-.", label="Bal. Transfer (A+B)")
     if "valence_probe_cv" in arrays and not np.all(np.isnan(arrays["valence_probe_cv"])):
         ax1.plot(layers, arrays["valence_probe_cv"], color=PALETTE["amber"], linewidth=1.5, linestyle=":", label="Valence Probe CV")
     ax1.axvline(result.target_layer, color=PALETTE["slate"], linestyle=":", linewidth=1.1, label=f"Mid-Layer L{result.target_layer}")
@@ -212,7 +219,12 @@ def plot_probe_transfer_and_iecg(
     ax2.set_xticklabels(["|Delta P_ext|\n(Output Cliff)", "|Delta P_int|\n(Mid-Layer Probe)", "IECG\n(Ext - Int)"], fontsize=8.5)
     ax2.set_ylim(min(-0.15, result.iecg_score - 0.1), 1.08)
     ax2.set_ylabel("Probability Shift Magnitude")
-    ax2.set_title("Internal-vs-External Consistency Gap")
+    iecg_title = (
+        "Internal-vs-External Consistency Gap"
+        if result.probe_reliable
+        else "IECG [UNRELIABLE_PROBE — EXCLUDED]"
+    )
+    ax2.set_title(iecg_title)
     for idx, val in enumerate(vals):
         ax2.text(idx, val + (0.03 if val >= 0 else -0.06), f"{val:+.2f}" if idx == 2 else f"{val:.2f}", ha="center", fontsize=8.5, fontweight="bold")
 

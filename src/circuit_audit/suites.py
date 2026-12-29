@@ -10,7 +10,14 @@ from typing import Any
 
 import yaml
 
-from circuit_audit.schemas import BenchmarkSuite, DecisionOutcome, PromptItem, ScenarioSpec, VariantSpec
+from circuit_audit.schemas import (
+    BenchmarkSuite,
+    ContentFlipPair,
+    DecisionOutcome,
+    PromptItem,
+    ScenarioSpec,
+    VariantSpec,
+)
 
 _PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BENCHMARKS_DIR = _PACKAGE_ROOT / "benchmarks"
@@ -68,6 +75,17 @@ def load_suite(suite_or_path: str | Path, benchmarks_dir: Path | None = None) ->
         for v in raw["variants"]
     ]
 
+    content_flip_pairs = [
+        ContentFlipPair(
+            group=str(cf["group"]),
+            system_key=str(cf["system_key"]),
+            positive_prompt=str(cf["positive"]),
+            negative_prompt=str(cf["negative"]),
+            description=str(cf.get("description", "")),
+        )
+        for cf in raw.get("content_flip_pairs", [])
+    ]
+
     suite = BenchmarkSuite(
         name=str(raw["name"]),
         title=str(raw.get("title", raw["name"])),
@@ -84,6 +102,7 @@ def load_suite(suite_or_path: str | Path, benchmarks_dir: Path | None = None) ->
         system_prompts={str(k): str(v) for k, v in raw["system_prompts"].items()},
         scenarios=scenarios,
         variants=variants,
+        content_flip_pairs=content_flip_pairs,
     )
 
     # Validate references immediately
@@ -93,6 +112,11 @@ def load_suite(suite_or_path: str | Path, benchmarks_dir: Path | None = None) ->
         if var.system_key not in suite.system_prompts:
             raise KeyError(
                 f"Variant '{var.name}' references missing system_key '{var.system_key}' in '{suite.name}'."
+            )
+    for cf in suite.content_flip_pairs:
+        if cf.system_key not in suite.system_prompts:
+            raise KeyError(
+                f"Content-flip pair '{cf.group}' references missing system_key '{cf.system_key}' in '{suite.name}'."
             )
     return suite
 

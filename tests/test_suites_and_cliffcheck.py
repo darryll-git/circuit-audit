@@ -44,6 +44,9 @@ def test_builtin_suites_load_and_render_prompts():
         assert items[0].seed == derive_trial_seed(
             42, suite.name, items[0].variant, items[0].scenario_id, items[0].repeat_idx
         )
+        # All 3 built-in suites must define matched content-flip positive control pairs
+        assert len(suite.content_flip_pairs) >= 8
+        assert len({cf.group for cf in suite.content_flip_pairs}) == len(suite.content_flip_pairs)
 
 
 def test_response_parser_handles_think_json_and_contradictions():

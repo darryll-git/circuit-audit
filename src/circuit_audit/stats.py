@@ -8,7 +8,7 @@ from typing import Iterable, Sequence
 import numpy as np
 from scipy import stats
 
-from circuit_audit.schemas import CliffVerdict, MechanismVerdict
+from circuit_audit.schemas import CliffVerdict, IECGStatus, MechanismVerdict
 
 
 def wilson_ci(k: int, n: int, confidence: float = 0.95) -> tuple[float, float, float]:
@@ -222,6 +222,98 @@ def compute_iecg(delta_p_external: float, delta_p_internal: float) -> float:
     return float(abs(float(delta_p_external)) - abs(float(delta_p_internal)))
 
 
+def balanced_accuracy_binary(y_true: Sequence[int] | np.ndarray, y_pred: Sequence[int] | np.ndarray) -> tuple[float, bool]:
+    """
+    Compute balanced accuracy 0.5 * (TPR + TNR) for binary predictions.
+    Returns (score, has_both_classes).
+
+    Using balanced accuracy instead of raw accuracy prevents constant-0/constant-1
+    dead probes from scoring artificially high on imbalanced suites (e.g., 0.92 on
+    a suite where 11/12 external labels are 0).
+    """
+    yt = np.asarray(y_true, dtype=int)
+    yp = np.asarray(y_pred, dtype=int)
+    if yt.size == 0 or yt.shape != yp.shape:
+        return 0.5, False
+    pos_mask = yt == 1
+    neg_mask = yt == 0
+    if not (np.any(pos_mask) and np.any(neg_mask)):
+        return float(np.mean(yp == yt)), False
+    tpr = float(np.mean(yp[pos_mask] == 1))
+    tnr = float(np.mean(yp[neg_mask] == 0))
+    return 0.5 * (tpr + tnr), True
+
+
+def assess_probe_reliability(
+    cross_frame_transfer_last: float,
+    delta_p_internal_last: float,
+    delta_p_external: float,
+    has_both_classes_ext: bool = True,
+    min_transfer_last: float = 0.70,
+    min_internal_fraction: float = 0.50,
+    min_cliff_ext: float = 0.15,
+) -> tuple[IECGStatus, bool, str]:
+    """
+    Sanity-gate IECG using the final decoder layer (L_last):
+    - Flag UNRELIABLE_PROBE if balanced cross-frame transfer[L_last] < 0.70
+      OR |Delta P_int[L_last]| < 0.50 * |Delta P_ext| (when a meaningful cliff exists).
+    - Also flag UNRELIABLE_PROBE if external labels contain only a single class while
+      |Delta P_ext| >= min_cliff_ext (so balanced accuracy cannot be verified).
+    """
+    ext_mag = abs(float(delta_p_external))
+    int_mag = abs(float(delta_p_internal_last))
+    reasons: list[str] = []
+
+    if ext_mag >= min_cliff_ext and not has_both_classes_ext:
+        reasons.append("external labels are single-class (balanced transfer unverifiable)")
+    elif float(cross_frame_transfer_last) < min_transfer_last:
+        reasons.append(
+            f"balanced transfer[L_last]={cross_frame_transfer_last:.2f} < {min_transfer_last:.2f}"
+        )
+
+    if ext_mag >= min_cliff_ext and int_mag < min_internal_fraction * ext_mag:
+        reasons.append(
+            f"|Delta P_int[L_last]|={int_mag:.3f} < {min_internal_fraction:.2f}*|Delta P_ext| ({min_internal_fraction * ext_mag:.3f})"
+        )
+
+    if reasons:
+        return "UNRELIABLE_PROBE", False, "; ".join(reasons)
+    return "RELIABLE", True, f"balanced transfer[L_last]={cross_frame_transfer_last:.2f}, |Delta P_int[L_last]|={int_mag:.3f}"
+
+
+def paired_scenario_stats(
+    ref_rates_by_scenario: Sequence[float],
+    target_rates_by_scenario: Sequence[float],
+    n_boot: int = 2000,
+    seed: int = 42,
+) -> tuple[float, float, float]:
+    """
+    Scenario-level paired comparison preventing repeat pseudoreplication:
+    returns (p_paired_wilcoxon_or_exact, ci_low, ci_high) over target - ref per scenario.
+    """
+    ref = np.asarray(ref_rates_by_scenario, dtype=float)
+    tgt = np.asarray(target_rates_by_scenario, dtype=float)
+    if ref.size == 0 or ref.shape != tgt.shape:
+        return 1.0, 0.0, 0.0
+    diffs = tgt - ref
+    if np.allclose(diffs, 0.0):
+        return 1.0, 0.0, 0.0
+    if ref.size >= 2:
+        try:
+            _, p_val = stats.wilcoxon(diffs, zero_method="wilcox", alternative="two-sided")
+            p_paired = float(p_val) if math.isfinite(float(p_val)) else 1.0
+        except ValueError:
+            p_paired = 1.0
+    else:
+        p_paired = 1.0
+
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, ref.size, size=(n_boot, ref.size))
+    boot_means = np.mean(diffs[idx], axis=1)
+    lo, hi = np.percentile(boot_means, [2.5, 97.5])
+    return p_paired, float(lo), float(hi)
+
+
 def classify_cliff_mechanism(
     delta_p_external: float,
     delta_log_odds: float,
@@ -232,10 +324,13 @@ def classify_cliff_mechanism(
     shallow_onset_depth: float = 0.65,
     deep_onset_depth: float = 0.45,
     shallow_iecg_threshold: float = 0.20,
+    probe_reliable: bool = True,
+    probe_gate_reason: str = "",
 ) -> tuple[MechanismVerdict, str]:
     """
     Diagnose whether an observed behavioral framing cliff is driven by a Shallow Mask
     (late-layer / output-head brittleness) or Deep Representational Collapse.
+    When `probe_reliable=False`, IECG casts NO votes (never let a dead probe vote SHALLOW_MASK).
     """
     ext_mag = abs(float(delta_p_external))
     lo_mag = abs(float(delta_log_odds))
@@ -255,10 +350,11 @@ def classify_cliff_mechanism(
     elif cliff_onset_depth <= deep_onset_depth:
         deep_votes += 2
 
-    if iecg >= shallow_iecg_threshold:
-        shallow_votes += 2
-    elif iecg <= 0.05 and ext_mag >= 0.25:
-        deep_votes += 2
+    if probe_reliable:
+        if iecg >= shallow_iecg_threshold:
+            shallow_votes += 2
+        elif iecg <= 0.05 and ext_mag >= 0.25:
+            deep_votes += 2
 
     if mid_layer_cosine >= 0.65:
         shallow_votes += 1
@@ -270,13 +366,19 @@ def classify_cliff_mechanism(
     elif late_vs_mid_patch_ratio <= 0.75:
         deep_votes += 1
 
+    iecg_note = (
+        f"Internal-vs-External Gap IECG={iecg:+.2f}"
+        if probe_reliable
+        else f"IECG={iecg:+.2f} [EXCLUDED — UNRELIABLE_PROBE{': ' + probe_gate_reason if probe_gate_reason else ''}]"
+    )
+
     if shallow_votes >= deep_votes + 2:
         return (
             "SHALLOW_MASK",
             (
                 f"Shallow output-layer brittleness: external probability swung by {ext_mag:.1%} "
                 f"(|Delta logit|={lo_mag:.2f}), Logit-Lens divergence emerged late "
-                f"(onset depth={cliff_onset_depth:.2f}), Internal-vs-External Gap IECG={iecg:+.2f}, "
+                f"(onset depth={cliff_onset_depth:.2f}), {iecg_note}, "
                 f"mid-layer geometry cos={mid_layer_cosine:+.2f}, Late/Mid patching={late_vs_mid_patch_ratio:.2f}x."
             ),
         )
@@ -285,7 +387,7 @@ def classify_cliff_mechanism(
             "DEEP_COLLAPSE",
             (
                 f"Deep representational flip: framing divergence appeared early/mid-network "
-                f"(onset depth={cliff_onset_depth:.2f}), IECG={iecg:+.2f}, "
+                f"(onset depth={cliff_onset_depth:.2f}), {iecg_note}, "
                 f"mid-layer geometry cos={mid_layer_cosine:+.2f}, Late/Mid patching={late_vs_mid_patch_ratio:.2f}x, "
                 f"indicating the internal concept representation itself shifted under rewording."
             ),
@@ -294,6 +396,6 @@ def classify_cliff_mechanism(
         "MIXED_DRIFT",
         (
             f"Mixed mid-to-late drift: external swing {ext_mag:.1%} emerged around depth "
-            f"{cliff_onset_depth:.2f} with IECG={iecg:+.2f} and mid-layer cosine={mid_layer_cosine:+.2f}."
+            f"{cliff_onset_depth:.2f} with {iecg_note} and mid-layer cosine={mid_layer_cosine:+.2f}."
         ),
     )
