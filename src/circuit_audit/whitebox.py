@@ -36,6 +36,7 @@ from circuit_audit.stats import (
     classify_cliff_mechanism,
     compute_cliff_onset_depth,
     compute_iecg,
+    compute_patch_late_share,
 )
 from circuit_audit.suites import build_prompt_items
 
@@ -295,7 +296,7 @@ def _run_layerwise_patching(
     device: str,
     batch_size: int = 16,
     max_length: int = 512,
-) -> tuple[np.ndarray, int, float, float]:
+) -> tuple[np.ndarray, int, float, float, float]:
     """Patch donor last-token residual activations into target prompts across all layers."""
     import torch
 
@@ -346,12 +347,8 @@ def _run_layerwise_patching(
 
     peak_patch_layer = int(np.argmax(patch_recovery_arr))
     peak_patch_rec = float(patch_recovery_arr[peak_patch_layer])
-    mid_start = num_layers // 3
-    late_start = max(mid_start + 1, (2 * num_layers) // 3)
-    mid_mean = float(np.mean(np.maximum(0.0, patch_recovery_arr[mid_start:late_start])))
-    late_mean = float(np.mean(np.maximum(0.0, patch_recovery_arr[late_start:])))
-    late_vs_mid = float(late_mean / max(1e-4, mid_mean)) if (late_mean > 0 or mid_mean > 0) else 1.0
-    return patch_recovery_arr, peak_patch_layer, peak_patch_rec, late_vs_mid
+    _, _, late_vs_mid, late_share = compute_patch_late_share(patch_recovery_arr)
+    return patch_recovery_arr, peak_patch_layer, peak_patch_rec, late_vs_mid, late_share
 
 
 def run_whitebox_audit_on_loaded_model(
@@ -537,6 +534,7 @@ def run_whitebox_audit_on_loaded_model(
     control_peak_patch_layer: int | None = None
     control_peak_patch_rec: float | None = None
     control_late_vs_mid: float | None = None
+    control_late_patch_share: float | None = None
     control_mean_traj_pos: np.ndarray | None = None
     control_mean_traj_neg: np.ndarray | None = None
     control_patch_rec_arr: np.ndarray | None = None
@@ -564,6 +562,7 @@ def run_whitebox_audit_on_loaded_model(
                 control_peak_patch_layer,
                 control_peak_patch_rec,
                 control_late_vs_mid,
+                control_late_patch_share,
             ) = _run_layerwise_patching(
                 model=model,
                 tokenizer=tokenizer,
@@ -601,7 +600,7 @@ def run_whitebox_audit_on_loaded_model(
 
     # 5. Layer-wise Causal Activation Patching (Frame A -> Frame B at last token, batched)
     if run_patching:
-        patch_recovery_arr, peak_patch_layer, peak_patch_rec, late_vs_mid = _run_layerwise_patching(
+        patch_recovery_arr, peak_patch_layer, peak_patch_rec, late_vs_mid, late_patch_share = _run_layerwise_patching(
             model=model,
             tokenizer=tokenizer,
             decoder_layers=decoder_layers,
@@ -620,6 +619,7 @@ def run_whitebox_audit_on_loaded_model(
         peak_patch_layer = 0
         peak_patch_rec = 0.0
         late_vs_mid = 1.0
+        late_patch_share = 0.5
 
     # 6. Optional Calibrated Directional Steering Sweep
     steering_summary: dict[str, Any] = {}
@@ -641,6 +641,22 @@ def run_whitebox_audit_on_loaded_model(
             max_length=max_length,
         )
 
+    control_valid = (
+        control_onset_depth is not None
+        and control_delta_p_ext is not None
+        and abs(float(control_delta_p_ext)) >= 0.15
+    )
+    cal_delta_d = (
+        float(onset_depth - control_onset_depth)
+        if (control_valid and control_onset_depth is not None)
+        else None
+    )
+    cal_delta_share = (
+        float(late_patch_share - control_late_patch_share)
+        if (control_valid and run_patching and control_late_patch_share is not None)
+        else None
+    )
+
     verdict, explanation = classify_cliff_mechanism(
         delta_p_external=delta_p_ext,
         delta_log_odds=delta_lo,
@@ -650,6 +666,10 @@ def run_whitebox_audit_on_loaded_model(
         late_vs_mid_patch_ratio=late_vs_mid,
         probe_reliable=probe_reliable,
         probe_gate_reason=probe_gate_reason,
+        control_cliff_onset_depth=control_onset_depth,
+        control_delta_p_external=control_delta_p_ext,
+        late_patch_share=late_patch_share if run_patching else None,
+        control_late_patch_share=control_late_patch_share if run_patching else None,
     )
 
     elapsed = round(time.perf_counter() - t0, 2)
@@ -698,6 +718,11 @@ def run_whitebox_audit_on_loaded_model(
         control_peak_patch_layer=control_peak_patch_layer,
         control_peak_patch_recovery=control_peak_patch_rec,
         control_late_vs_mid_patch_ratio=control_late_vs_mid,
+        late_patch_share=late_patch_share if run_patching else None,
+        control_late_patch_share=control_late_patch_share if run_patching else None,
+        control_valid=control_valid,
+        calibrated_delta_d_cliff=cal_delta_d,
+        calibrated_delta_late_patch_share=cal_delta_share,
     )
 
     arrays: dict[str, np.ndarray] = {

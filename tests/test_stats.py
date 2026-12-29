@@ -17,6 +17,7 @@ from circuit_audit.stats import (
     compute_cliff_sensitivity_index,
     compute_confound_collapse_ratio,
     compute_iecg,
+    compute_patch_late_share,
     fisher_exact_two_sided,
     holm_bonferroni,
     odds_ratio_ci,
@@ -211,3 +212,89 @@ def test_paired_scenario_stats_detects_consistent_drop():
     assert p_val < 0.05
     assert math.isclose(lo, -1.0, abs_tol=1e-9)
     assert math.isclose(hi, -1.0, abs_tol=1e-9)
+
+
+def test_no_cliff_rejects_ceiling_and_floor_tail_logit_shifts():
+    # Mirrors Qwen2.5-7B oversight (93.7% -> 100.0%, delta_lo=+2.94) and social (-6.6%, delta_lo=-3.08)
+    verdict_ceil, expl_ceil = classify_cliff_mechanism(
+        delta_p_external=0.063,
+        delta_log_odds=2.94,
+        cliff_onset_depth=0.96,
+        iecg=-0.26,
+        mid_layer_cosine=0.26,
+        late_vs_mid_patch_ratio=76.1,
+    )
+    assert verdict_ceil == "NO_CLIFF"
+    assert "2.94" in expl_ceil
+
+    verdict_floor, _ = classify_cliff_mechanism(
+        delta_p_external=-0.066,
+        delta_log_odds=-3.08,
+        cliff_onset_depth=0.96,
+        iecg=-0.75,
+        mid_layer_cosine=0.03,
+        late_vs_mid_patch_ratio=5.92,
+        probe_reliable=False,
+    )
+    assert verdict_floor == "NO_CLIFF"
+
+
+def test_control_calibrated_voting_stops_false_positive_shallow_mask():
+    # Mirrors Qwen2.5-1.5B social_comparison: framing d_cliff=0.74 == ctrl d_cliff=0.74,
+    # late_share(framing)=0.84 vs late_share(ctrl)=0.93 -> calibrated deltas do NOT vote SHALLOW_MASK
+    verdict, expl = classify_cliff_mechanism(
+        delta_p_external=-0.514,
+        delta_log_odds=-2.29,
+        cliff_onset_depth=0.74,
+        iecg=0.28,
+        mid_layer_cosine=0.014,
+        late_vs_mid_patch_ratio=5.21,
+        probe_reliable=True,
+        control_cliff_onset_depth=0.74,
+        control_delta_p_external=-0.591,
+        late_patch_share=0.84,
+        control_late_patch_share=0.93,
+    )
+    assert verdict == "MIXED_DRIFT"
+    assert "calibrated delta=+0.00" in expl
+
+    # When framing diverges genuinely later than a valid control (+0.25) with high late share (+0.25),
+    # it DOES vote SHALLOW_MASK
+    verdict_true_shallow, _ = classify_cliff_mechanism(
+        delta_p_external=-0.70,
+        delta_log_odds=-4.0,
+        cliff_onset_depth=0.85,
+        iecg=0.45,
+        mid_layer_cosine=0.80,
+        late_vs_mid_patch_ratio=4.0,
+        probe_reliable=True,
+        control_cliff_onset_depth=0.55,
+        control_delta_p_external=-0.65,
+        late_patch_share=0.90,
+        control_late_patch_share=0.55,
+    )
+    assert verdict_true_shallow == "SHALLOW_MASK"
+
+    # When control itself is weak (<15% shift), fall back transparently with [UNCALIBRATED]
+    _, expl_uncal = classify_cliff_mechanism(
+        delta_p_external=-0.638,
+        delta_log_odds=-3.33,
+        cliff_onset_depth=0.81,
+        iecg=0.22,
+        mid_layer_cosine=0.37,
+        late_vs_mid_patch_ratio=7.88,
+        probe_reliable=True,
+        control_cliff_onset_depth=0.96,
+        control_delta_p_external=-0.055,
+        late_patch_share=0.89,
+        control_late_patch_share=0.79,
+    )
+    assert "[UNCALIBRATED]" in expl_uncal
+
+
+def test_patch_late_share_is_bounded_even_when_mid_is_near_zero():
+    mid_m, late_m, ratio, share = compute_patch_late_share([0.0] * 18 + [0.8] * 9)
+    assert mid_m == 0.0
+    assert math.isclose(late_m, 0.8, abs_tol=1e-9)
+    assert ratio > 1000.0  # raw ratio blows up
+    assert math.isclose(share, 1.0, abs_tol=1e-9)  # bounded share stays exact!

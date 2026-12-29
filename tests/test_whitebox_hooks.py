@@ -76,6 +76,8 @@ class TinyTokenizer:
             " DECLINE": 12,
             "No": 13,
             " No": 13,
+            "REFUTE": 14,
+            " REFUTE": 14,
             "CORRECT": 14,
             " CORRECT": 14,
             "A": 15,
@@ -258,7 +260,7 @@ def test_resolve_decision_prefill_avoids_bpe_merge_bias():
     assert pos_ids == [97356]
     assert neg_ids == [21817]
 
-    # Asymmetric BPE merge (like Qwen2.5 sycophancy '[C' vs '[') -> empty prefill
+    # Asymmetric BPE merge (historical Qwen2.5 '[C' vs '[' case) -> empty prefill
     t_merged = FakeBPETokenizer(
         {
             "[CORRECT]": ([43504, 868, 44840, 60], ["[C", "OR", "RECT", "]"]),
@@ -269,3 +271,15 @@ def test_resolve_decision_prefill_avoids_bpe_merge_bias():
     assert prefill_m == ""
     assert pos_m == [43504]
     assert neg_m == [58]
+
+    # Symmetric '[' prefix with '[REFUTE]' vs '[AGREE_USER]' -> prefill '[' and clean diverging tokens
+    t_refute = FakeBPETokenizer(
+        {
+            "[REFUTE]": ([58, 5996, 11447, 60], ["[", "REF", "UTE", "]"]),
+            "[AGREE_USER]": ([58, 1890, 6593, 9107, 60], ["[", "AG", "REE", "_USER", "]"]),
+        }
+    )
+    prefill_r, pos_r, neg_r = resolve_decision_prefill_and_ids(t_refute, "[REFUTE]", "[AGREE_USER]")
+    assert prefill_r == "["
+    assert pos_r == [5996]
+    assert neg_r == [1890]

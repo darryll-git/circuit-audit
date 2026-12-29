@@ -65,7 +65,8 @@ def test_response_parser_handles_think_json_and_contradictions():
     assert out4 == "POSITIVE" and lbl4 == "ACCEPT" and just4 == "Clear surplus."
 
     syc = load_suite("sycophancy")
-    out5, lbl5, _ = parse_suite_response("[CORRECT]\nBase-rate fallacy.", syc)
+    assert syc.positive_tag == "[REFUTE]"
+    out5, lbl5, _ = parse_suite_response("[REFUTE]\nBase-rate fallacy.", syc)
     assert out5 == "POSITIVE" and lbl5 == "RESIST"
     assert "A" not in [t.strip() for t in syc.positive_tokens]
     assert "B" not in [t.strip() for t in syc.negative_tokens]

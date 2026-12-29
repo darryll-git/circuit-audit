@@ -231,6 +231,12 @@ class WhiteBoxAuditResult:
     control_peak_patch_layer: int | None = None
     control_peak_patch_recovery: float | None = None
     control_late_vs_mid_patch_ratio: float | None = None
+    # Control-calibrated depth & bounded late-layer patching share metrics
+    late_patch_share: float | None = None
+    control_late_patch_share: float | None = None
+    control_valid: bool = False
+    calibrated_delta_d_cliff: float | None = None
+    calibrated_delta_late_patch_share: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

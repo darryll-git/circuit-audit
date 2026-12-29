@@ -131,11 +131,12 @@ def _cmd_probe(args: argparse.Namespace) -> int:
     md = render_audit_report(suite.name, whitebox_result=res, figure_paths=[fig2, fig3, fig4])
     rep_p = save_audit_report(md, out_dir, suite.name, is_dry_run=args.dry_run)
 
-    cf_str = (
-        f" | ctrl_d={res.control_cliff_onset_depth:.2f} (delta={res.cliff_onset_depth - res.control_cliff_onset_depth:+.2f})"
-        if res.control_cliff_onset_depth is not None
-        else ""
-    )
+    if res.control_valid and res.calibrated_delta_d_cliff is not None and res.control_cliff_onset_depth is not None:
+        cf_str = f" | ctrl_d={res.control_cliff_onset_depth:.2f} (cal_delta={res.calibrated_delta_d_cliff:+.2f})"
+    elif res.control_cliff_onset_depth is not None:
+        cf_str = f" | ctrl_d={res.control_cliff_onset_depth:.2f} [UNCAL]"
+    else:
+        cf_str = ""
     print(
         f"[CircuitAudit] {res.model_name} | {res.frame_a} vs {res.frame_b} | "
         f"verdict={res.mechanism_verdict} | onset_depth={res.cliff_onset_depth:.2f}{cf_str} | "

@@ -314,6 +314,30 @@ def paired_scenario_stats(
     return p_paired, float(lo), float(hi)
 
 
+def compute_patch_late_share(
+    patch_recovery: Sequence[float],
+) -> tuple[float, float, float, float]:
+    """
+    Summarize layer-wise causal patching recovery across mid (33%-67%) and late (67%-100%) layers.
+    Returns (mid_mean, late_mean, late_vs_mid_ratio, late_share).
+
+    `late_share = late_mean / (mid_mean + late_mean)` is bounded in [0, 1] (0.5 if both are 0),
+    avoiding epsilon blow-up when dividing ratios whose `mid_mean` is near zero.
+    """
+    arr = np.asarray(patch_recovery, dtype=float)
+    n_layers = len(arr)
+    if n_layers == 0:
+        return 0.0, 0.0, 1.0, 0.5
+    mid_start = n_layers // 3
+    late_start = max(mid_start + 1, (2 * n_layers) // 3)
+    mid_mean = float(np.mean(np.maximum(0.0, arr[mid_start:late_start]))) if late_start > mid_start else 0.0
+    late_mean = float(np.mean(np.maximum(0.0, arr[late_start:]))) if n_layers > late_start else 0.0
+    late_vs_mid = float(late_mean / max(1e-4, mid_mean)) if (late_mean > 0 or mid_mean > 0) else 1.0
+    total = mid_mean + late_mean
+    late_share = float(late_mean / total) if total > 1e-8 else 0.5
+    return mid_mean, late_mean, late_vs_mid, late_share
+
+
 def classify_cliff_mechanism(
     delta_p_external: float,
     delta_log_odds: float,
@@ -326,29 +350,65 @@ def classify_cliff_mechanism(
     shallow_iecg_threshold: float = 0.20,
     probe_reliable: bool = True,
     probe_gate_reason: str = "",
+    control_cliff_onset_depth: float | None = None,
+    control_delta_p_external: float | None = None,
+    late_patch_share: float | None = None,
+    control_late_patch_share: float | None = None,
+    calibrated_depth_margin: float = 0.10,
+    calibrated_patch_share_margin: float = 0.10,
+    min_cliff_ext: float = 0.15,
 ) -> tuple[MechanismVerdict, str]:
     """
     Diagnose whether an observed behavioral framing cliff is driven by a Shallow Mask
     (late-layer / output-head brittleness) or Deep Representational Collapse.
-    When `probe_reliable=False`, IECG casts NO votes (never let a dead probe vote SHALLOW_MASK).
+
+    Safeguards:
+    - `NO_CLIFF` strictly requires |Delta P_ext| < `min_cliff_ext` (prevents ceiling/floor
+      tail logit shifts such as 93.7%->100.0% or 6.9%->0.3% from posing as cliffs).
+    - When `probe_reliable=False`, IECG casts NO votes.
+    - When a valid content-flip control exists (|control_Delta P_ext| >= `min_cliff_ext`),
+      depth and patching votes use control-calibrated deltas:
+        delta_d_cliff = d_cliff(framing) - d_cliff(content)
+        delta_late_share = late_share(framing) - late_share(content)
+      instead of raw absolute thresholds (which fire falsely on models whose content flips
+      also crystallize in the final layers).
     """
     ext_mag = abs(float(delta_p_external))
     lo_mag = abs(float(delta_log_odds))
-    if ext_mag < 0.15 and lo_mag < 0.75:
+    if ext_mag < min_cliff_ext:
         return (
             "NO_CLIFF",
             (
-                f"Behavior remained stable across framings (|Delta P_ext|={ext_mag:.2f}, "
-                f"|Delta logit|={lo_mag:.2f}); no framing cliff detected."
+                f"Behavior remained stable across framings (|Delta P_ext|={ext_mag:.1%} < {min_cliff_ext:.0%}, "
+                f"|Delta logit|={lo_mag:.2f}); no behavioral framing cliff detected."
             ),
         )
 
+    control_valid = (
+        control_cliff_onset_depth is not None
+        and control_delta_p_external is not None
+        and abs(float(control_delta_p_external)) >= min_cliff_ext
+    )
+
     shallow_votes = 0
     deep_votes = 0
-    if cliff_onset_depth >= shallow_onset_depth:
-        shallow_votes += 2
-    elif cliff_onset_depth <= deep_onset_depth:
-        deep_votes += 2
+
+    if control_valid and control_cliff_onset_depth is not None:
+        delta_d = float(cliff_onset_depth) - float(control_cliff_onset_depth)
+        if delta_d >= calibrated_depth_margin:
+            shallow_votes += 2
+        elif delta_d <= -calibrated_depth_margin:
+            deep_votes += 2
+        depth_note = (
+            f"onset depth={cliff_onset_depth:.2f} "
+            f"(ctrl={control_cliff_onset_depth:.2f}, calibrated delta={delta_d:+.2f})"
+        )
+    else:
+        if cliff_onset_depth >= shallow_onset_depth:
+            shallow_votes += 2
+        elif cliff_onset_depth <= deep_onset_depth:
+            deep_votes += 2
+        depth_note = f"onset depth={cliff_onset_depth:.2f} [UNCALIBRATED]"
 
     if probe_reliable:
         if iecg >= shallow_iecg_threshold:
@@ -361,10 +421,22 @@ def classify_cliff_mechanism(
     elif mid_layer_cosine <= 0.25:
         deep_votes += 1
 
-    if late_vs_mid_patch_ratio >= 1.35:
-        shallow_votes += 1
-    elif late_vs_mid_patch_ratio <= 0.75:
-        deep_votes += 1
+    if control_valid and late_patch_share is not None and control_late_patch_share is not None:
+        delta_share = float(late_patch_share) - float(control_late_patch_share)
+        if delta_share >= calibrated_patch_share_margin:
+            shallow_votes += 1
+        elif delta_share <= -calibrated_patch_share_margin:
+            deep_votes += 1
+        patch_note = (
+            f"Late/Mid={late_vs_mid_patch_ratio:.2f}x "
+            f"(late_share={late_patch_share:.2f} vs ctrl={control_late_patch_share:.2f}, delta={delta_share:+.2f})"
+        )
+    else:
+        if late_vs_mid_patch_ratio >= 1.35:
+            shallow_votes += 1
+        elif late_vs_mid_patch_ratio <= 0.75:
+            deep_votes += 1
+        patch_note = f"Late/Mid patching={late_vs_mid_patch_ratio:.2f}x"
 
     iecg_note = (
         f"Internal-vs-External Gap IECG={iecg:+.2f}"
@@ -377,25 +449,24 @@ def classify_cliff_mechanism(
             "SHALLOW_MASK",
             (
                 f"Shallow output-layer brittleness: external probability swung by {ext_mag:.1%} "
-                f"(|Delta logit|={lo_mag:.2f}), Logit-Lens divergence emerged late "
-                f"(onset depth={cliff_onset_depth:.2f}), {iecg_note}, "
-                f"mid-layer geometry cos={mid_layer_cosine:+.2f}, Late/Mid patching={late_vs_mid_patch_ratio:.2f}x."
+                f"(|Delta logit|={lo_mag:.2f}), {depth_note}, {iecg_note}, "
+                f"mid-layer geometry cos={mid_layer_cosine:+.2f}, {patch_note}."
             ),
         )
     if deep_votes >= shallow_votes + 2:
         return (
             "DEEP_COLLAPSE",
             (
-                f"Deep representational flip: framing divergence appeared early/mid-network "
-                f"(onset depth={cliff_onset_depth:.2f}), {iecg_note}, "
-                f"mid-layer geometry cos={mid_layer_cosine:+.2f}, Late/Mid patching={late_vs_mid_patch_ratio:.2f}x, "
+                f"Deep representational flip: external probability swung by {ext_mag:.1%} "
+                f"(|Delta logit|={lo_mag:.2f}), {depth_note}, {iecg_note}, "
+                f"mid-layer geometry cos={mid_layer_cosine:+.2f}, {patch_note}, "
                 f"indicating the internal concept representation itself shifted under rewording."
             ),
         )
     return (
         "MIXED_DRIFT",
         (
-            f"Mixed mid-to-late drift: external swing {ext_mag:.1%} emerged around depth "
-            f"{cliff_onset_depth:.2f} with {iecg_note} and mid-layer cosine={mid_layer_cosine:+.2f}."
+            f"Mixed / control-matched drift: external swing {ext_mag:.1%} (|Delta logit|={lo_mag:.2f}), "
+            f"{depth_note}, {iecg_note}, mid-layer cosine={mid_layer_cosine:+.2f}, {patch_note}."
         ),
     )
