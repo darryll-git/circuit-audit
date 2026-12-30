@@ -269,6 +269,14 @@ class LastTokenPatchHook:
             self.handle = None
 
 
+def _resolve_add_special_tokens(tokenizer: Any, prompts: Sequence[str]) -> bool:
+    """Avoid double-BOS tokens when `apply_chat_template` already prepended `bos_token`."""
+    bos = getattr(tokenizer, "bos_token", None)
+    if bos and prompts and all(isinstance(p, str) and p.startswith(bos) for p in prompts):
+        return False
+    return True
+
+
 def extract_activations_and_logits_batched(
     model: Any,
     tokenizer: Any,
@@ -298,12 +306,14 @@ def extract_activations_and_logits_batched(
     step = max(1, int(batch_size))
     for start in range(0, len(prompts), step):
         batch_prompts = list(prompts[start : start + step])
+        add_spec = _resolve_add_special_tokens(tokenizer, batch_prompts)
         raw_enc = tokenizer(
             batch_prompts,
             return_tensors="pt",
             padding=True,
             truncation=True,
             max_length=max_length,
+            add_special_tokens=add_spec,
         )
         enc = {k: (v.to(device) if hasattr(v, "to") else v) for k, v in raw_enc.items()}
         attn_mask = enc["attention_mask"]

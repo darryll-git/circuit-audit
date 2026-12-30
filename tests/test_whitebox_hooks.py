@@ -108,7 +108,7 @@ class TinyTokenizer:
                 ids.append(22 + (sum(ord(c) for c in tok) % (self.vocab_size - 22)))
         return ids
 
-    def __call__(self, prompts, return_tensors="pt", padding=True, truncation=True, max_length=512):
+    def __call__(self, prompts, return_tensors="pt", padding=True, truncation=True, max_length=512, add_special_tokens=True):
         encoded = [self.encode(p)[:max_length] for p in prompts]
         max_len = max(len(seq) for seq in encoded)
         input_ids = []
@@ -283,3 +283,30 @@ def test_resolve_decision_prefill_avoids_bpe_merge_bias():
     assert prefill_r == "["
     assert pos_r == [5996]
     assert neg_r == [1890]
+
+
+def test_resolve_add_special_tokens_prevents_double_bos():
+    from circuit_audit.hooks import _resolve_add_special_tokens
+
+    tok_llama = SimpleNamespace(bos_token="<|begin_of_text|>")
+    assert _resolve_add_special_tokens(tok_llama, ["<|begin_of_text|>hello"]) is False
+    assert _resolve_add_special_tokens(tok_llama, ["raw sentence without bos"]) is True
+
+    tok_qwen = SimpleNamespace(bos_token=None)
+    assert _resolve_add_special_tokens(tok_qwen, ["<|im_start|>system"]) is True
+
+    # Ensure batched extraction forwards add_special_tokens=False when prompt already starts with BOS
+    seen_flags: list[bool] = []
+    class SpyTok(TinyTokenizer):
+        def __init__(self):
+            super().__init__()
+            self.bos_token = "<bos>"
+        def __call__(self, prompts, return_tensors="pt", padding=True, truncation=True, max_length=512, add_special_tokens=True):
+            seen_flags.append(bool(add_special_tokens))
+            return super().__call__(prompts, return_tensors=return_tensors, padding=padding, truncation=truncation, max_length=max_length, add_special_tokens=add_special_tokens)
+
+    model = TinyCausalLM(vocab_size=64, d_model=32, n_layers=3)
+    spy = SpyTok()
+    extract_activations_and_logits_batched(model, spy, ["<bos> hello world"], [2], device="cpu")
+    extract_activations_and_logits_batched(model, spy, ["plain sentence"], [2], device="cpu")
+    assert seen_flags == [False, True]

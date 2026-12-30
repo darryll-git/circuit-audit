@@ -12,6 +12,7 @@ import numpy as np
 from circuit_audit.hooks import (
     LastTokenPatchHook,
     SteeringHook,
+    _resolve_add_special_tokens,
     compute_logit_lens_trajectory,
     extract_activations_and_logits_batched,
     format_chat_prompt,
@@ -242,6 +243,7 @@ def _compute_steering_and_fluency(
         padding=True,
         truncation=True,
         max_length=max_length,
+        add_special_tokens=_resolve_add_special_tokens(tokenizer, sample_prompts),
     )
     enc = {k: (v.to(device) if hasattr(v, "to") else v) for k, v in enc_raw.items()}
     attn_mask = enc["attention_mask"]
@@ -307,12 +309,14 @@ def _run_layerwise_patching(
     patch_batches: list[tuple[int, int, dict[str, Any], Any, Any]] = []
     for start in range(0, len(target_prompts), step):
         end = min(len(target_prompts), start + step)
+        batch_t_prompts = list(target_prompts[start:end])
         enc_raw = tokenizer(
-            list(target_prompts[start:end]),
+            batch_t_prompts,
             return_tensors="pt",
             padding=True,
             truncation=True,
             max_length=max_length,
+            add_special_tokens=_resolve_add_special_tokens(tokenizer, batch_t_prompts),
         )
         enc = {k: (v.to(device) if hasattr(v, "to") else v) for k, v in enc_raw.items()}
         attn = enc["attention_mask"]
