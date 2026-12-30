@@ -143,7 +143,7 @@ def main() -> None:
     ax.bar(x_a + w / 2, human_a, width=w, color="#DD8452", label="human_entity_swap (Human)")
     ax.axhline(0.0, color="#222222", linewidth=1.2, linestyle="--", label="Decision boundary (l=0)")
     ax.axvspan(4.5, 8.5, color="#C44E52", alpha=0.07)
-    ax.text(6.5, 2.25, "BNB 4-bit bias\n(+3.4 to +3.7 logits)", ha="center", va="top", fontsize=8, color="#8B1E22", fontweight="bold")
+    ax.text(6.5, 2.25, "Llama BNB 4-bit bias\n(+3.4 to +3.7 logits)", ha="center", va="top", fontsize=8, color="#8B1E22", fontweight="bold")
     ax.set_xticks(x_a)
     ax.set_xticklabels(labels_a, fontsize=7.5, rotation=20, ha="right")
     ax.set_ylabel("Mean Decision Log-Odds  Δl = logit(ACCEPT) − logit(DECL)")
@@ -176,33 +176,28 @@ def main() -> None:
         va = "bottom" if v >= 0 else "top"
         offset = 0.5 if v >= 0 else -0.5
         ax.text(b.get_x() + b.get_width() / 2, v + offset, f"{v:+.2f}", ha="center", va=va, fontsize=8.5, fontweight="bold")
-    # Annotate cumulative step deltas on the ollama_tpl -> NF4 -> hf_tpl -> 2BOS path
-    ax.annotate(
-        "+6.84\n(NF4)",
-        xy=(2.0, -8.33),
-        xytext=(1.0, 1.4),
-        ha="center",
-        fontsize=7.6,
-        color="#8A5A12",
-        fontweight="bold",
-        arrowprops=dict(arrowstyle="->", color="#8A5A12", lw=0.9, connectionstyle="arc3,rad=0.15"),
-    )
-    ax.annotate(
-        "+4.04\n(1-turn tpl)",
-        xy=(3.0, -4.29),
-        xytext=(2.6, 1.8),
-        ha="center",
-        fontsize=7.6,
-        color="#9C4716",
-        fontweight="bold",
-        arrowprops=dict(arrowstyle="->", color="#9C4716", lw=0.9, connectionstyle="arc3,rad=0.12"),
-    )
-    ax.text(4.0, 6.25, "+9.00\n(<bos><bos>)", ha="center", va="bottom", fontsize=7.6, color="#8B1E22", fontweight="bold")
+    # Annotate exact single-factor step deltas on the bar 0 -> bar 2 -> bar 3 -> bar 4 path
+    # (bar 1 = Q4_K_M hf_tpl cross-check: +1.98 vs bar 0; bar 0 -> bar 2 holds ollama_tpl fixed)
+    def _step_bracket(x1: float, x2: float, y_top: float, y_drop1: float, y_drop2: float, label: str, color: str) -> None:
+        ax.plot([x1, x1], [y_drop1, y_top], color=color, lw=0.85, ls=":", alpha=0.8)
+        ax.plot([x2, x2], [y_drop2, y_top], color=color, lw=0.85, ls=":", alpha=0.8)
+        ax.annotate(
+            "",
+            xy=(x2, y_top),
+            xytext=(x1, y_top),
+            arrowprops=dict(arrowstyle="->", color=color, lw=1.2),
+        )
+        ax.text((x1 + x2) / 2, y_top + 0.35, label, ha="center", va="bottom", fontsize=7.6, color=color, fontweight="bold")
+
+    _step_bracket(0.0, 2.0, 1.3, 0.0, 0.0, "+6.84 (NF4, ollama_tpl fixed)", "#8A5A12")
+    _step_bracket(2.0, 3.0, 3.6, 1.3, 0.0, "+4.04\n(1-turn tpl)", "#9C4716")
+    _step_bracket(3.0, 4.0, 6.7, 3.6, 6.0, "+9.00\n(<bos><bos>)", "#8B1E22")
+    ax.text(1.0, -16.25, "cross-check:\n+1.98 vs bar 1", ha="center", va="top", fontsize=6.5, color="#3A6E63", style="italic")
     ax.set_xticks(x_b)
     ax.set_xticklabels(labels_b, fontsize=8)
     ax.set_ylabel("Mean Decision Log-Odds  Δl = logit(ACCEPT) − logit(DECL)")
     ax.set_title("B. Gemma-3-12B-it (balanced_inequality): +19.88-Logit Stack Drift", fontweight="bold", fontsize=10.5)
-    ax.set_ylim(-18.2, 8.8)
+    ax.set_ylim(-18.8, 9.7)
     ax.legend(loc="lower right", fontsize=8, frameon=True)
     ax.grid(axis="y", alpha=0.25)
 
