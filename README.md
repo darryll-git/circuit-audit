@@ -1,5 +1,7 @@
 # CircuitAudit + CliffCheck
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25837835.svg)](https://doi.org/10.5281/zenodo.25837835)
+
 **Mechanistic and Behavioral Framing-Cliff Auditing for LLM Safety Evaluations**
 
 `circuit-audit` is an open-source research toolkit and CLI that answers two questions every AI safety evaluation needs before trusting a benchmark number:

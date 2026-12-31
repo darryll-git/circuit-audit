@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+      - name: Install dependencies (CPU PyTorch + dev)
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv --torch-backend cpu -e ".[whitebox,dev]"
+      - name: Run test suite
+        run: .venv/bin/pytest -v
+      - name: Verify dry-run CLI end-to-end
+        run: |
+          .venv/bin/circuit-audit list-suites
+          .venv/bin/circuit-audit run --suite social_comparison --dry-run --output-dir results/ci_verify
