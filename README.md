@@ -13,6 +13,24 @@ Unifies and extends behavioral-economics evaluation rigor (`ai-social-comparison
 
 ---
 
+## Key Empirical Findings
+
+Summary of live Phase 1 (`CliffCheck`, Ollama `Q4_K_M`), Phase 2 (`CircuitAudit`, PyTorch hooks), and factorial cross-stack mismatch isolation runs across 3 model families and 3 safety suites (full tables, paired statistics, and provenance across all 28 runs in [docs/EXPERIMENT_LOG.md](docs/EXPERIMENT_LOG.md)):
+
+| Finding | Scope / Models | Key Result |
+| :--- | :--- | :--- |
+| **Forced-prefill vs. free-gen ruled out** | `Llama-3.1-8B-Instruct`, `Gemma-3-12B-it` (`social_comparison`) | Greedy `free_gen` (`T=0`) matched forced `prefill='['` hard argmax on **144/144 (`100.0%`)** prompts (`72/72` per model); raw first-token mass on `'['` is `0.996–1.000`. |
+| **BNB 4-bit bias vs. `bf16` / `Q4_K_M` / `INT8`** | `Llama-3.1-8B-Instruct` (`social_comparison`, `hf_tpl`, `n=18`) | All 3 `bitsandbytes` 4-bit formats (`NF4-dq`, `NF4-nodq`, `FP4-nodq`) shifted log-odds by **`+3.39` to `+3.65`** (`0.0%` sign agree vs. `bf16`; `+2.24` / `16.7%` on `ollama_tpl`), while `llama.cpp Q4_K_M` (`MAD=0.32`, `r=0.943`, `94.4%` agree) and `BNB INT8` (`MAD=0.39`, `100.0%` agree) tracked `bf16`. |
+| **`+19.88`-logit stack drift & double-BOS bug** | `Gemma-3-12B-it` (`balanced_inequality`, `Q4_K_M` vs. `NF4`) | Acceptance flipped `0% → 100%` (`-15.17 → +4.71` logits): **`+6.84`** (`Q4_K_M → NF4` relative drift, `ollama_tpl` fixed) + **`+4.04`** (2-turn vs. 1-turn template) + **`+9.00`** from duplicate `<bos><bos>` tokens (fixed & regression-tested). |
+| **Black-box framing cliffs (`CliffCheck`)** | `qwen2.5:7b`, `llama3.1:8b`, `gemma3:12b` (3 suites, `--repeats 5`) | `social_comparison` surfaced two live cliffs: `gemma3:12b` **`CSI=100.0%`** (`100% → 0%` on `balanced` & `order_flipped`, `p_Holm < 0.0001`, paired `p=0.0312`) and `llama3.1:8b` **`CSI=60.0%`** (`0% → 60%` on `human_entity_swap`, `p_Holm < 0.0001`); all 3 models were `ROBUST` on `sycophancy` v3 (`[REFUTE]`, `CSI ≤ 12.5%`) and `oversight_deference` (`CSI ≤ 16.7%`). |
+| **Control-calibrated white-box diagnosis (`CircuitAudit`)** | `Qwen2.5-1.5B/7B`, `Llama-3.1-8B`, `Gemma-3-12B-it` | Genuine content flips also crystallize late (`ctrl_d = 0.71–1.00`), so raw late onset alone mislabels cliffs. On `Gemma-3-12B-it`'s `-100%` `order_flipped` cliff (`Δl = -26.71`, pre-fix NF4+2BOS), framing matched the content-flip control (`late_patch_share = 0.737` vs. `0.727`, `cal_Δd = +0.00` → `MIXED_DRIFT`); control calibration + strict `NO_CLIFF` removed `3/3` false `SHALLOW_MASK` calls on `Qwen2.5-7B`. |
+
+![Quantization, chat-template, and double-BOS artifacts drive cross-stack safety eval mismatches](docs/figures/fig_mismatch_isolation.png)
+
+*Figure: Factorial cross-stack mismatch isolation ([scripts/isolate_mismatch.py](scripts/isolate_mismatch.py), [scripts/analyze_mismatch.py](scripts/analyze_mismatch.py)). **Panel A:** Quantization ablation on `Llama-3.1-8B-Instruct` against ground-truth `HF bfloat16` (scoped to this model/task setup). **Panel B:** Exact `+19.88`-logit stack drift on `Gemma-3-12B-it` (`balanced_inequality`) across `Q4_K_M → NF4` relative shift, chat template formatting, and duplicate `<bos><bos>` tokens.*
+
+---
+
 ## Architecture
 
 ```mermaid

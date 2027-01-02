@@ -9,6 +9,7 @@ build/
 results/
 !results/.gitkeep
 *.png
+!docs/figures/*.png
 *.pdf
 *.npz
 *.csv
